@@ -1,4 +1,4 @@
-import { handler, ok, parseBody, requireManager } from "@/lib/api";
+import { handler, ok, parsePatch, requireManager } from "@/lib/api";
 import { prisma } from "@/lib/db";
 import { updateSchedulingRuleSchema } from "@/lib/validation";
 
@@ -9,7 +9,7 @@ type Context = { params: Promise<{ id: string }> };
 export const PATCH = handler(async (request: Request, context: Context) => {
   await requireManager();
   const { id } = await context.params;
-  const input = await parseBody(request, updateSchedulingRuleSchema);
+  const input = await parsePatch(request, updateSchedulingRuleSchema);
 
   const data: Record<string, unknown> = {};
   for (const key of ["name", "instruction", "kind", "taskTypes", "hard", "weight", "active"] as const) {
