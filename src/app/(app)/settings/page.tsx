@@ -3,7 +3,7 @@
 import { useState } from "react";
 import useSWR from "swr";
 import { api, fetcher } from "@/lib/client";
-import { ErrorNote, LocalTime, Spinner } from "@/components/ui";
+import { ErrorNote, LocalTime, Spinner, Toggle } from "@/components/ui";
 import { McpTokens } from "@/components/McpTokens";
 
 type Status = {
@@ -12,6 +12,7 @@ type Status = {
     baseUrl: string;
     linkedProperties: number;
     unlinkedProperties: number;
+    archivedProperties: number;
   };
   google: {
     configured: boolean;
@@ -20,6 +21,7 @@ type Status = {
     canInviteAttendees: boolean;
     pendingCalendar: number;
   };
+  scheduler: { autoAssign: boolean };
   ai: { configured: boolean; model: string };
   cron: { configured: boolean };
   appUrl: string;
@@ -40,6 +42,20 @@ export default function SettingsPage() {
   });
   const [messages, setMessages] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  const [autoAssignError, setAutoAssignError] = useState<string | null>(null);
+
+  const setAutoAssign = async (enabled: boolean) => {
+    setBusy("auto-assign");
+    setAutoAssignError(null);
+    try {
+      await api("/api/scheduler/auto-assign", { method: "POST", json: { enabled } });
+      await mutate();
+    } catch (caught) {
+      setAutoAssignError(caught instanceof Error ? caught.message : "Could not save the setting");
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const call = async (key: string, path: string) => {
     setBusy(key);
@@ -78,7 +94,7 @@ export default function SettingsPage() {
           data.hostaway.unlinkedProperties
             ? `, ${data.hostaway.unlinkedProperties} not linked yet`
             : ""
-        }`}
+        }${data.hostaway.archivedProperties ? `, ${data.hostaway.archivedProperties} archived` : ""}`}
         missingHint="Set HOSTAWAY_ACCOUNT_ID and HOSTAWAY_API_KEY, then restart."
         description="One-way pull. Check-outs become turnover tasks; we never write back to Hostaway."
         actions={[
@@ -104,7 +120,7 @@ export default function SettingsPage() {
             : " · ⚠ GOOGLE_IMPERSONATE_USER is unset, so attendees won't receive invites"
         }${data.google.pendingCalendar ? ` · ${data.google.pendingCalendar} task(s) not yet on the calendar` : ""}`}
         missingHint="Set GOOGLE_CLIENT_EMAIL, GOOGLE_PRIVATE_KEY and GOOGLE_IMPERSONATE_USER."
-        description="Every scheduled task becomes a calendar event with the assignee and managers invited."
+        description="Every scheduled task becomes an event on the TurnKeep calendar. Only the person assigned to it is invited."
         actions={[
           { key: "gc-test", label: "Test connection", path: "/api/integrations/google/test" },
           { key: "gc-sync", label: "Push tasks to calendar", path: "/api/integrations/google/sync" },
@@ -114,15 +130,59 @@ export default function SettingsPage() {
         onCall={call}
       />
 
+      <section className="card card-pad space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="font-semibold text-ink-900">Auto-assign</h2>
+          <span
+            className={`chip ${
+              data.scheduler.autoAssign
+                ? "bg-moss-100 text-moss-800 ring-moss-200"
+                : "bg-ink-100 text-ink-600 ring-ink-200"
+            }`}
+          >
+            {data.scheduler.autoAssign ? "On" : "Off"}
+          </span>
+        </div>
+        <p className="text-sm text-ink-600">
+          When this is on, the hourly run hands every open task in the next two weeks to whoever
+          fits best. When it is off, open tasks stay open until somebody assigns them by hand.
+        </p>
+        <Toggle
+          checked={data.scheduler.autoAssign}
+          onChange={(next) => {
+            if (busy !== "auto-assign") void setAutoAssign(next);
+          }}
+          label="Assign open tasks automatically every hour"
+        />
+        <p className="text-xs text-ink-500">
+          Turning it off does not undo assignments already made. The button below runs it once,
+          whichever way the switch is set.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={busy === "sched-run"}
+            onClick={() => call("sched-run", "/api/scheduler/run")}
+          >
+            {busy === "sched-run" ? "Working…" : "Assign open tasks now"}
+          </button>
+        </div>
+        {messages["sched-run"] ? (
+          <p className="rounded-lg bg-ink-50 p-2 text-xs text-ink-700">
+            <span className="font-medium">Assign open tasks now:</span> {messages["sched-run"]}
+          </p>
+        ) : null}
+        <ErrorNote error={autoAssignError} />
+      </section>
+
       <IntegrationCard
         title="AI scheduling"
         configured={data.ai.configured}
         configuredHint={`Using ${data.ai.model}.`}
         missingHint="Set ANTHROPIC_API_KEY to turn on AI-assisted assignment. Without it the scheduler still runs on its built-in scoring."
         description="Reads your plain-English rules and picks who takes each job. It can only ever choose from people who already passed every hard constraint."
-        actions={[
-          { key: "sched-run", label: "Run scheduler now", path: "/api/scheduler/run" },
-        ]}
+        actions={[]}
         busy={busy}
         messages={messages}
         onCall={call}
@@ -135,7 +195,7 @@ export default function SettingsPage() {
         configured={data.cron.configured}
         configuredHint="CRON_SECRET is set — point your scheduler at POST /api/cron."
         missingHint="Set CRON_SECRET so an external scheduler can trigger the pipeline without a login."
-        description="Hostaway sync → monthly deep cleans → auto-assign → calendar push. Each step is independent."
+        description="Hostaway sync → monthly deep cleans → auto-assign (only if switched on above) → calendar push. Each step is independent."
         actions={[{ key: "cron", label: "Run the whole pipeline", path: "/api/cron" }]}
         busy={busy}
         messages={messages}

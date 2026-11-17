@@ -16,6 +16,7 @@ type Property = {
   color: string;
   timezone: string;
   hostawayListingId: string | null;
+  active: boolean;
   turnoverMinutes: number;
   deepCleanEnabled: boolean;
   deepCleanDayOfMonth: number | null;
@@ -24,12 +25,30 @@ type Property = {
 
 export default function PropertiesPage() {
   const { data, error, isLoading, mutate } = useSWR<{ properties: Property[] }>(
-    "/api/properties",
+    "/api/properties?includeInactive=true",
     fetcher,
   );
   const [newOpen, setNewOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState<string | null>(null);
+
+  const live = data?.properties.filter((property) => property.active) ?? [];
+  const archived = data?.properties.filter((property) => !property.active) ?? [];
+
+  const restore = async (property: Property) => {
+    setRestoring(property.id);
+    setNote(null);
+    try {
+      await api(`/api/properties/${property.id}`, { method: "PATCH", json: { active: true } });
+      setNote(`${property.name} is back. Its tasks are on the board again.`);
+      await mutate();
+    } catch (caught) {
+      setNote(caught instanceof Error ? caught.message : "Could not restore the property");
+    } finally {
+      setRestoring(null);
+    }
+  };
 
   const importListings = async () => {
     setImporting(true);
@@ -75,7 +94,7 @@ export default function PropertiesPage() {
       <ErrorNote error={error} />
       {isLoading ? <Spinner /> : null}
 
-      {!isLoading && !data?.properties.length ? (
+      {!isLoading && data && !live.length ? (
         <EmptyState
           title="No properties yet"
           body="Import your Hostaway listings, or add one by hand."
@@ -83,7 +102,7 @@ export default function PropertiesPage() {
       ) : null}
 
       <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
-        {data?.properties.map((property) => (
+        {live.map((property) => (
           <Link
             key={property.id}
             href={`/properties/${property.id}`}
@@ -137,6 +156,48 @@ export default function PropertiesPage() {
           </Link>
         ))}
       </div>
+
+      {archived.length ? (
+        <details className="card card-pad">
+          <summary className="cursor-pointer text-sm font-medium text-ink-700">
+            Archived ({archived.length})
+          </summary>
+          <p className="mt-2 text-xs text-ink-500">
+            Switched off for now. No new tasks are created for these, and the tasks they already
+            have are hidden, not deleted. Restore one to bring everything back.
+          </p>
+          <ul className="mt-2 divide-y divide-ink-100">
+            {archived.map((property) => (
+              <li key={property.id} className="flex items-center gap-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <Link
+                    href={`/properties/${property.id}`}
+                    className="block truncate text-sm font-medium text-ink-800 hover:underline"
+                  >
+                    {property.name}
+                  </Link>
+                  <p className="truncate text-xs text-ink-400">
+                    {[property.city, property.state].filter(Boolean).join(", ") || "No address"}
+                    {property._count.tasks
+                      ? ` · ${property._count.tasks} task${
+                          property._count.tasks === 1 ? "" : "s"
+                        } hidden`
+                      : ""}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={restoring !== null}
+                  onClick={() => restore(property)}
+                >
+                  {restoring === property.id ? "Restoring…" : "Restore"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
 
       <NewPropertyModal
         open={newOpen}

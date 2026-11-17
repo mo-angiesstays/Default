@@ -21,8 +21,11 @@ export const GET = handler(async (request: Request) => {
     where.assigneeId = assigneeId === "unassigned" ? null : assigneeId;
   }
 
+  // An archived property's work is hidden everywhere except when somebody
+  // asks for that property by name, which is how you look at what is parked.
   const propertyId = params.get("propertyId");
   if (propertyId) where.propertyId = propertyId;
+  else where.property = { active: true };
 
   const status = taskStatusEnum.array().safeParse(params.getAll("status"));
   if (status.success && status.data.length) where.status = { in: status.data };

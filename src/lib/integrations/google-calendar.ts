@@ -77,6 +77,7 @@ export type TaskForCalendar = {
     state: string | null;
     postalCode: string | null;
     accessNotes: string | null;
+    active: boolean;
   };
 };
 
@@ -130,8 +131,19 @@ export function buildCalendarEvent(
   };
 }
 
-/** Pushes one task to Google. Returns the event id, or null when not syncable. */
-export async function syncTaskToCalendar(taskId: string): Promise<string | null> {
+/**
+ * Pushes one task to Google. Returns the event id, or null when not syncable.
+ *
+ * `silent` writes the event without Google mailing anybody. It is for changes
+ * that are bookkeeping rather than news — putting a property's schedule back
+ * after it was archived — where an invitation per clean would bury the ones
+ * that do mean something.
+ */
+export async function syncTaskToCalendar(
+  taskId: string,
+  options?: { silent?: boolean },
+): Promise<string | null> {
+  const sendUpdates = options?.silent ? "none" : "all";
   const task = (await prisma.task.findUnique({
     where: { id: taskId },
     include: {
@@ -145,6 +157,7 @@ export async function syncTaskToCalendar(taskId: string): Promise<string | null>
           state: true,
           postalCode: true,
           accessNotes: true,
+          active: true,
         },
       },
     },
@@ -155,6 +168,29 @@ export async function syncTaskToCalendar(taskId: string): Promise<string | null>
 
   const calendar = getCalendar();
   const calendarId = task.googleCalendarId ?? env.google.calendarId;
+
+  // An archived property's work is hidden everywhere, the calendar included.
+  // The event is removed without notice: archiving is the office tidying its
+  // own view, and a cancellation email per clean would tell a cleaner that
+  // work had been called off when it had only been put out of sight.
+  if (!task.property.active) {
+    if (task.googleEventId) {
+      // Only "already gone" counts as done. Any other failure (a rate limit, a
+      // dropped connection) is thrown, so the task keeps its event id and stays
+      // flagged; forgetting the id here would strand the event on the calendar
+      // with nothing left that knows to remove it.
+      await calendar.events
+        .delete({ calendarId, eventId: task.googleEventId, sendUpdates: "none" })
+        .catch((error: unknown) => {
+          if (!isAlreadyGone(error)) throw error;
+        });
+    }
+    await prisma.task.update({
+      where: { id: task.id },
+      data: { googleEventId: null, googleSyncedAt: new Date(), googleSyncError: null },
+    });
+    return null;
+  }
 
   // Cancelled or finished work shouldn't keep sitting on anyone's calendar.
   if (task.status === "CANCELLED") {
@@ -187,14 +223,14 @@ export async function syncTaskToCalendar(taskId: string): Promise<string | null>
       const response = await calendar.events.update({
         calendarId,
         eventId,
-        sendUpdates: "all",
+        sendUpdates,
         requestBody: body,
       });
       eventId = response.data.id ?? eventId;
     } else {
       const response = await calendar.events.insert({
         calendarId,
-        sendUpdates: "all",
+        sendUpdates,
         requestBody: body,
       });
       eventId = response.data.id ?? null;
@@ -219,7 +255,7 @@ export async function syncTaskToCalendar(taskId: string): Promise<string | null>
         where: { id: task.id },
         data: { googleEventId: null },
       });
-      return syncTaskToCalendar(taskId);
+      return syncTaskToCalendar(taskId, options);
     }
 
     await prisma.task.update({
@@ -228,6 +264,18 @@ export async function syncTaskToCalendar(taskId: string): Promise<string | null>
     });
     throw error;
   }
+}
+
+/** True when Google says the event no longer exists, which for a delete is success. */
+function isAlreadyGone(error: unknown): boolean {
+  const status =
+    (error as { code?: number | string; status?: number; response?: { status?: number } })
+      ?.response?.status ??
+    (error as { status?: number })?.status ??
+    Number((error as { code?: number | string })?.code);
+  if (status === 404 || status === 410) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /not found|resource has been deleted/i.test(message);
 }
 
 /** Pushes every task that is scheduled but not yet mirrored (or has drifted). */
@@ -260,8 +308,12 @@ export async function syncPendingTasks(options?: {
       scheduledStart: { not: null, lte: horizon },
       status: { notIn: ["COMPLETED", "VERIFIED"] },
       OR: [
+        // Includes an archived property's tasks whose events still need taking
+        // down: archiving clears googleSyncedAt on exactly those.
         { googleSyncedAt: null },
-        { googleEventId: null, status: { not: "CANCELLED" } },
+        // An archived property's tasks are meant to have no event, so they are
+        // not "missing" one — without this they would fill the batch every run.
+        { googleEventId: null, status: { not: "CANCELLED" }, property: { active: true } },
       ],
     },
     orderBy: { scheduledStart: "asc" },
@@ -286,6 +338,44 @@ export async function syncPendingTasks(options?: {
   }
 
   return result;
+}
+
+/**
+ * Brings one property's events into line after it is archived or restored,
+ * without mailing anyone.
+ *
+ * Run straight away rather than left to the hourly job, so the calendar changes
+ * when the button is pressed, and so a restore goes through the silent path —
+ * the hourly job would re-invite every assignee as if the work were new. It is
+ * best effort: anything it could not reach stays flagged and the hourly job
+ * finishes it.
+ */
+export async function syncPropertyCalendar(
+  propertyId: string,
+): Promise<{ touched: number; failed: number }> {
+  const outcome = { touched: 0, failed: 0 };
+  if (!env.google.enabled) return outcome;
+
+  const tasks = await prisma.task.findMany({
+    where: {
+      propertyId,
+      scheduledStart: { not: null },
+      status: { notIn: ["COMPLETED", "VERIFIED"] },
+      googleSyncedAt: null,
+    },
+    orderBy: { scheduledStart: "asc" },
+    select: { id: true },
+  });
+
+  for (const task of tasks) {
+    try {
+      await syncTaskToCalendar(task.id, { silent: true });
+      outcome.touched += 1;
+    } catch {
+      outcome.failed += 1;
+    }
+  }
+  return outcome;
 }
 
 export async function testConnection(): Promise<{ ok: boolean; message: string }> {

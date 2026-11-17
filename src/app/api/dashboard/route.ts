@@ -1,6 +1,7 @@
 import { DateTime } from "luxon";
 import { handler, ok, requireUser } from "@/lib/api";
 import { prisma } from "@/lib/db";
+import { AT_LIVE_PROPERTY } from "@/lib/properties";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +14,8 @@ export const GET = handler(async () => {
   const weekEnd = DateTime.now().setZone(zone).plus({ days: 7 }).endOf("day").toJSDate();
 
   const isManager = viewer.role === "MANAGER";
-  const scope = isManager ? {} : { assigneeId: viewer.id };
+  // Work at an archived property is parked, not due: it stays off every list here.
+  const scope = { ...AT_LIVE_PROPERTY, ...(isManager ? {} : { assigneeId: viewer.id }) };
 
   const [today, upcoming, overdue, unassigned, openIssues, openShift, recentlyCompleted] =
     await Promise.all([
@@ -64,6 +66,7 @@ export const GET = handler(async () => {
       isManager
         ? prisma.task.count({
             where: {
+              ...AT_LIVE_PROPERTY,
               status: "UNASSIGNED",
               scheduledStart: { not: null, lte: weekEnd },
             },

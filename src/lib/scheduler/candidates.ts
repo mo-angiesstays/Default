@@ -102,6 +102,8 @@ export async function findCandidates(task: TaskForScheduling): Promise<Candidate
       status: { notIn: ["CANCELLED", "COMPLETED", "VERIFIED"] },
       scheduledStart: { gte: dayStart, lte: dayEnd },
       id: { not: task.id },
+      // Parked work doesn't fill anybody's day.
+      property: { active: true },
     },
     select: {
       id: true,

@@ -1,8 +1,11 @@
-import { handler, notFound, ok, parseBody, requireManager, requireUser } from "@/lib/api";
+import { handler, notFound, ok, parsePatch, requireManager, requireUser } from "@/lib/api";
 import { prisma } from "@/lib/db";
+import { setPropertyArchived } from "@/lib/properties";
 import { updatePropertySchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
+// Archiving or restoring walks the property's calendar events one by one.
+export const maxDuration = 300;
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -51,9 +54,12 @@ export const GET = handler(async (_request: Request, context: Context) => {
 export const PATCH = handler(async (request: Request, context: Context) => {
   await requireManager();
   const { id } = await context.params;
-  const input = await parseBody(request, updatePropertySchema);
+  const { active, ...input } = await parsePatch(request, updatePropertySchema);
 
-  const property = await prisma.property.update({
+  const current = await prisma.property.findUnique({ where: { id }, select: { active: true } });
+  if (!current) throw notFound("No such property");
+
+  let property = await prisma.property.update({
     where: { id },
     data: {
       ...input,
@@ -61,6 +67,12 @@ export const PATCH = handler(async (request: Request, context: Context) => {
         input.hostawayListingId === undefined ? undefined : input.hostawayListingId || null,
     },
   });
+
+  // Archiving and restoring have to tidy the calendar too, so they go through
+  // one place instead of being just another field on the form.
+  if (active !== undefined && active !== current.active) {
+    ({ property } = await setPropertyArchived(id, !active));
+  }
   return ok({ property });
 });
 
@@ -68,6 +80,6 @@ export const DELETE = handler(async (_request: Request, context: Context) => {
   await requireManager();
   const { id } = await context.params;
   // Archive instead of deleting so the task history survives.
-  await prisma.property.update({ where: { id }, data: { active: false } });
+  await setPropertyArchived(id, true);
   return ok({ ok: true });
 });

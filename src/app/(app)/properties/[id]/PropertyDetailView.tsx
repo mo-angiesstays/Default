@@ -20,6 +20,7 @@ type Detail = {
   property: {
     id: string;
     name: string;
+    active: boolean;
     addressLine1: string | null;
     city: string | null;
     state: string | null;
@@ -85,11 +86,37 @@ export function PropertyDetailView({ propertyId }: { propertyId: string }) {
     fetcher,
   );
   const [editing, setEditing] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
 
   if (error) return <ErrorNote error={error} />;
   if (isLoading || !data) return <Spinner />;
 
   const property = data.property;
+
+  const setArchived = async (archived: boolean) => {
+    if (
+      archived &&
+      !window.confirm(
+        `Archive ${property.name}?\n\nIts tasks will be hidden and taken off the calendar, without emailing anyone. No new tasks will be created for it. Nothing is deleted, and Restore brings it all back.`,
+      )
+    ) {
+      return;
+    }
+    setArchiving(true);
+    setArchiveError(null);
+    try {
+      await api(`/api/properties/${property.id}`, {
+        method: "PATCH",
+        json: { active: !archived },
+      });
+      await mutate();
+    } catch (caught) {
+      setArchiveError(caught instanceof Error ? caught.message : "Could not update the property");
+    } finally {
+      setArchiving(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -116,13 +143,31 @@ export function PropertyDetailView({ propertyId }: { propertyId: string }) {
             </p>
           </div>
         </div>
-        <div className="flex gap-2">
-          <NewTaskButton defaultPropertyId={property.id} onCreated={() => mutate()} />
+        <div className="flex flex-wrap gap-2">
+          {property.active ? (
+            <NewTaskButton defaultPropertyId={property.id} onCreated={() => mutate()} />
+          ) : null}
           <button type="button" className="btn-secondary" onClick={() => setEditing((v) => !v)}>
             {editing ? "Close" : "Edit settings"}
           </button>
+          <button
+            type="button"
+            className={property.active ? "btn-secondary" : "btn-primary"}
+            disabled={archiving}
+            onClick={() => setArchived(property.active)}
+          >
+            {archiving ? "Working…" : property.active ? "Archive" : "Restore"}
+          </button>
         </div>
       </div>
+
+      {!property.active ? (
+        <div className="rounded-lg border border-ochre-200 bg-ochre-50 px-3 py-2 text-sm text-ochre-800">
+          This property is archived. Its tasks are hidden from the board, the dashboard and the
+          calendar, and no new ones are being created. Restore it to bring everything back.
+        </div>
+      ) : null}
+      <ErrorNote error={archiveError} />
 
       {editing ? (
         <PropertySettings

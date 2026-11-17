@@ -32,7 +32,17 @@ export const GET = handler(async (request: Request) => {
       ...publicSelect,
       // Pay data is a manager-only field.
       hourlyRate: user.role === "MANAGER",
-      _count: { select: { assignedTasks: true } },
+      // What is on their plate now: open work at properties that are in use.
+      _count: {
+        select: {
+          assignedTasks: {
+            where: {
+              status: { notIn: ["COMPLETED", "VERIFIED", "CANCELLED"] },
+              property: { active: true },
+            },
+          },
+        },
+      },
     },
     orderBy: [{ role: "asc" }, { name: "asc" }],
   });

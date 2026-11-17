@@ -170,12 +170,14 @@ export async function autoScheduleUnassigned(options?: {
   const horizon = new Date(Date.now() + daysAhead * 24 * 60 * 60 * 1000);
 
   const tasks = await prisma.task.findMany({
+    // Never hand out work at an archived property, even when asked for by id.
     where: options?.taskIds?.length
-      ? { id: { in: options.taskIds } }
+      ? { id: { in: options.taskIds }, property: { active: true } }
       : {
           status: "UNASSIGNED",
           assigneeId: null,
           scheduledStart: { not: null, lte: horizon },
+          property: { active: true },
         },
     orderBy: { scheduledStart: "asc" },
     select: { id: true, title: true },
