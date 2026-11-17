@@ -1,0 +1,53 @@
+# The staging copy: a private rehearsal of TurnKeep on Render's free tier.
+#
+# Changes land here first, from the development branch. Production
+# (render.yaml) only moves when that branch is merged, after somebody has
+# clicked through the change here.
+#
+# What is deliberately different from production:
+#   - No Google Calendar keys, so nothing here can create, move or cancel a real
+#     calendar event or email anybody.
+#   - No scheduled job. Run the pipeline from Settings when you want it.
+#   - No disk: uploaded photos do not survive a restart.
+#   - Free plans: the app sleeps after 15 idle minutes (the next visit takes
+#     about a minute to wake it), and Render deletes a free database after 30
+#     days. Staging data is disposable; it is re-imported from Hostaway.
+#
+# Hostaway is connected, because that integration only ever reads.
+services:
+  - type: web
+    name: turnkeep-staging
+    runtime: docker
+    plan: free
+    branch: claude/bold-clarke-472gyg
+    healthCheckPath: /login
+    # Migrates, creates the demo logins on the very first boot, then serves.
+    dockerCommand: sh scripts/staging-start.sh
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: turnkeep-staging-db
+          property: connectionString
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: CRON_SECRET
+        generateValue: true
+      - key: APP_URL
+        sync: false
+      - key: DEFAULT_TIMEZONE
+        value: America/Los_Angeles
+      - key: STORAGE_DRIVER
+        value: local
+      - key: STORAGE_LOCAL_DIR
+        value: /app/uploads
+      # Password for the four demo logins. Never the published default.
+      - key: SEED_PASSWORD
+        sync: false
+      - key: HOSTAWAY_ACCOUNT_ID
+        sync: false
+      - key: HOSTAWAY_API_KEY
+        sync: false
+
+databases:
+  - name: turnkeep-staging-db
+    plan: free
