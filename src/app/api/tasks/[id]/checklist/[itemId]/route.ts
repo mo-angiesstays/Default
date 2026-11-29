@@ -1,14 +1,26 @@
 import { z } from "zod";
-import { forbidden, handler, notFound, ok, parseBody, requireUser } from "@/lib/api";
+import { badRequest, forbidden, handler, notFound, ok, parseBody, requireUser } from "@/lib/api";
 import { prisma } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
 type Context = { params: Promise<{ id: string; itemId: string }> };
 
+/** More than anyone needs for one line of a checklist, and a cap on a runaway client. */
+const MAX_PHOTOS = 20;
+
 const schema = z.object({
   completed: z.boolean().optional(),
   notes: z.string().nullish(),
+  /** Replaces the item's photos with exactly this list. */
+  photoUrls: z.array(z.string().min(1)).max(MAX_PHOTOS).optional(),
+  /**
+   * Adds one photo to whatever is there. This is what an upload finishing on
+   * its own sends (the offline queue, hours later): it cannot know what else
+   * has been attached since, so it must not send a whole list.
+   */
+  addPhotoUrl: z.string().min(1).optional(),
+  /** The old single-photo field, still sent by a page loaded before the update. */
   photoUrl: z.string().nullish(),
 });
 
@@ -29,7 +41,23 @@ export const PATCH = handler(async (request: Request, context: Context) => {
 
   const data: Record<string, unknown> = {};
   if (input.notes !== undefined) data.notes = input.notes;
-  if (input.photoUrl !== undefined) data.photoUrl = input.photoUrl;
+
+  // photoUrl is always the first of photoUrls; the two are written together.
+  let photos: string[] | undefined;
+  if (input.photoUrls !== undefined) photos = [...new Set(input.photoUrls)];
+  else if (input.photoUrl !== undefined) photos = input.photoUrl ? [input.photoUrl] : [];
+  if (photos !== undefined) {
+    data.photoUrls = photos;
+    data.photoUrl = photos[0] ?? null;
+  } else if (input.addPhotoUrl && !item.photoUrls.includes(input.addPhotoUrl)) {
+    if (item.photoUrls.length >= MAX_PHOTOS) {
+      throw badRequest(`This item already has the maximum of ${MAX_PHOTOS} photos`);
+    }
+    // push appends inside the database, so two photos landing at the same
+    // moment both stay rather than the second overwriting the first.
+    data.photoUrls = { push: input.addPhotoUrl };
+    if (!item.photoUrl) data.photoUrl = input.addPhotoUrl;
+  }
 
   if (input.completed !== undefined) {
     data.completed = input.completed;

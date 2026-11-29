@@ -28,9 +28,10 @@ export const POST = handler(async (request: Request) => {
     include: { task: { include: { property: { select: { id: true, name: true } } } } },
   });
   if (!item) throw notFound("No such checklist item");
-  if (!item.photoUrl) throw badRequest("That item has no photo");
+  if (!item.photoUrls.length) throw badRequest("That item has no photo");
 
-  const mediaIds = mediaIdsFromUrls([item.photoUrl]);
+  // An item can carry a roomful of photos; the first few are enough for a check.
+  const mediaIds = mediaIdsFromUrls(item.photoUrls.slice(0, 6));
   const images = await loadImages(mediaIds);
   if (!images.length) throw badRequest("Couldn't read the photo back from storage");
 

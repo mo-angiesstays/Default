@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "@/lib/client";
 import { IconCamera } from "@/components/icons";
 import { enqueue, offlineSupported } from "@/lib/offline-queue";
@@ -8,8 +9,14 @@ import { enqueue, offlineSupported } from "@/lib/offline-queue";
 /**
  * Take-a-photo control for cleaners and handymen.
  *
- * `capture="environment"` makes a phone open the rear camera straight away
- * rather than a file browser. Pictures are downscaled and re-encoded in the
+ * On a phone the button opens a camera inside the app that stays open: press
+ * the shutter as many times as there are things to photograph, then Done. The
+ * phone's own camera, which is what the button used to open, hands back one
+ * picture and closes, so a room that needed five photos was five round trips.
+ * It is still there as the fallback, for when the browser has no camera
+ * access or the person declines it.
+ *
+ * Pictures are downscaled and re-encoded in the
  * browser before upload: a modern phone camera produces 4–12MB per shot, and
  * the people using this are often standing in a rural property on one bar of
  * signal. ~300KB uploads in a couple of seconds; 8MB frequently doesn't finish.
@@ -58,6 +65,7 @@ export function PhotoCapture({
   const [pending, setPending] = useState<PendingUpload[]>([]);
   const [queuedCount, setQueuedCount] = useState(0);
   const [viewing, setViewing] = useState<string | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const remaining = max - value.length - pending.length;
 
@@ -80,8 +88,12 @@ export function PhotoCapture({
           if (match) URL.revokeObjectURL(match.previewUrl);
           return current.filter((item) => item.key !== key);
         });
-        // Read the latest value at call time — several uploads can land together.
-        onChange([...valueRef.current, result.url]);
+        // Read the latest value at call time, and record this one straight
+        // away: several uploads can land together, before the parent has
+        // re-rendered with the first, and each must build on the one before.
+        const next = [...valueRef.current, result.url];
+        valueRef.current = next;
+        onChange(next);
       } catch (error) {
         const message = error instanceof Error ? error.message : "Upload failed";
 
@@ -121,7 +133,7 @@ export function PhotoCapture({
   const valueRef = useRef(value);
   valueRef.current = value;
 
-  const handleFiles = (files: FileList | null) => {
+  const handleFiles = (files: FileList | File[] | null) => {
     if (!files?.length) return;
     const accepted = Array.from(files).slice(0, Math.max(0, remaining));
 
@@ -257,7 +269,10 @@ export function PhotoCapture({
           <button
             type="button"
             className="btn-secondary"
-            onClick={() => cameraRef.current?.click()}
+            onClick={() => {
+              if (inAppCameraAvailable()) setCameraOpen(true);
+              else cameraRef.current?.click();
+            }}
           >
             <IconCamera size={15} /> {label}
           </button>
@@ -279,7 +294,227 @@ export function PhotoCapture({
       ) : null}
 
       {viewing ? <Lightbox url={viewing} onClose={() => setViewing(null)} /> : null}
+
+      {cameraOpen ? (
+        <MultiShotCamera
+          remaining={Math.max(0, remaining)}
+          onShot={(file) => handleFiles([file])}
+          onClose={() => setCameraOpen(false)}
+          onUseDeviceCamera={() => {
+            setCameraOpen(false);
+            cameraRef.current?.click();
+          }}
+        />
+      ) : null}
     </div>
+  );
+}
+
+/**
+ * Whether to open the in-app camera rather than the phone's own.
+ *
+ * Only on touch devices. On a laptop the same call would turn on the webcam,
+ * when what somebody at a desk wants from this button is to pick a file.
+ */
+function inAppCameraAvailable(): boolean {
+  if (typeof navigator === "undefined" || typeof window === "undefined") return false;
+  if (!navigator.mediaDevices?.getUserMedia) return false;
+  return window.matchMedia?.("(pointer: coarse)").matches ?? false;
+}
+
+/**
+ * A camera that stays open between shots.
+ *
+ * Each press of the shutter hands one picture to `onShot` and the viewfinder
+ * carries on, so the upload of the first is under way while the second is
+ * being framed. It closes on Done, or by itself when there is no room left.
+ */
+function MultiShotCamera({
+  remaining,
+  onShot,
+  onClose,
+  onUseDeviceCamera,
+}: {
+  /** How many more photos may be attached. */
+  remaining: number;
+  onShot: (file: File) => void;
+  onClose: () => void;
+  onUseDeviceCamera: () => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [state, setState] = useState<"starting" | "ready" | "unavailable">("starting");
+  const [shots, setShots] = useState<string[]>([]);
+  const [flash, setFlash] = useState(false);
+
+  useEffect(() => {
+    let stream: MediaStream | null = null;
+    let cancelled = false;
+
+    navigator.mediaDevices
+      .getUserMedia({
+        audio: false,
+        video: {
+          // The back camera, at about the size photos are stored at anyway.
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
+      })
+      .then(async (granted) => {
+        if (cancelled) {
+          granted.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        stream = granted;
+        const video = videoRef.current;
+        if (!video) return;
+        video.srcObject = granted;
+        await video.play().catch(() => undefined);
+        setState("ready");
+      })
+      .catch(() => {
+        if (!cancelled) setState("unavailable");
+      });
+
+    return () => {
+      cancelled = true;
+      // Turns the camera light off; a stream left running keeps it on.
+      stream?.getTracks().forEach((track) => track.stop());
+    };
+  }, []);
+
+  // Thumbnails are held as object URLs, which the browser keeps until told otherwise.
+  const shotsRef = useRef<string[]>([]);
+  shotsRef.current = shots;
+  useEffect(() => () => shotsRef.current.forEach((url) => URL.revokeObjectURL(url)), []);
+
+  // The page underneath should not scroll while this is up.
+  useEffect(() => {
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, []);
+
+  const full = remaining <= 0;
+
+  const shoot = () => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || full) return;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    context.drawImage(video, 0, 0);
+
+    setFlash(true);
+    window.setTimeout(() => setFlash(false), 120);
+    const last = remaining === 1;
+
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) return;
+        setShots((current) => [...current, URL.createObjectURL(blob)]);
+        onShot(new File([blob], `photo-${Date.now()}.jpg`, { type: "image/jpeg" }));
+        if (last) onClose();
+      },
+      "image/jpeg",
+      0.9,
+    );
+  };
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[70] flex flex-col bg-black text-white"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Camera"
+    >
+      <div className="relative min-h-0 flex-1">
+        {/* muted and playsInline are what let an iPhone show the picture in the page at all. */}
+        <video
+          ref={videoRef}
+          autoPlay
+          muted
+          playsInline
+          className="absolute inset-0 h-full w-full object-contain"
+        />
+        {flash ? <div className="absolute inset-0 bg-white/70" /> : null}
+
+        {state === "starting" ? (
+          <p className="absolute inset-0 flex items-center justify-center text-sm text-white/80">
+            Opening the camera…
+          </p>
+        ) : null}
+
+        {state === "unavailable" ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center">
+            <p className="text-sm text-white/90">
+              The camera can&apos;t be opened here. If the phone asked for permission and you chose
+              no, allow the camera for this site in the browser&apos;s settings.
+            </p>
+            <button
+              type="button"
+              className="rounded-lg bg-white px-4 py-2 text-sm font-medium text-ink-900"
+              onClick={onUseDeviceCamera}
+            >
+              Use the phone&apos;s camera instead
+            </button>
+            <p className="text-xs text-white/60">That way takes one photo at a time.</p>
+          </div>
+        ) : null}
+      </div>
+
+      <div
+        className="shrink-0 space-y-3 bg-black/90 px-4 pt-3"
+        style={{ paddingBottom: "max(1rem, env(safe-area-inset-bottom))" }}
+      >
+        <div className="flex h-12 items-center gap-2 overflow-x-auto">
+          {shots.length ? (
+            shots.map((url) => (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                key={url}
+                src={url}
+                alt=""
+                className="h-12 w-12 shrink-0 rounded-md border border-white/30 object-cover"
+              />
+            ))
+          ) : (
+            <p className="text-xs text-white/60">
+              Take as many as you need, then press Done.
+            </p>
+          )}
+        </div>
+
+        <div className="grid grid-cols-3 items-center">
+          <p className="text-sm text-white/80" aria-live="polite">
+            {shots.length ? `${shots.length} taken` : ""}
+            {full ? " · that's the limit" : ""}
+          </p>
+          <button
+            type="button"
+            onClick={shoot}
+            disabled={state !== "ready" || full}
+            aria-label="Take photo"
+            className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border-4 border-white disabled:opacity-30"
+          >
+            <span className="h-12 w-12 rounded-full bg-white" />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="justify-self-end rounded-lg bg-white px-4 py-2 text-sm font-semibold text-ink-900"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }
 

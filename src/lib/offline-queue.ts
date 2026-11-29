@@ -119,7 +119,9 @@ export async function drain(): Promise<DrainResult> {
           {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ photoUrl: url }),
+            // Added to the item's photos, never set as the only one: by the
+            // time this drains, others may have been attached.
+            body: JSON.stringify({ addPhotoUrl: url }),
           },
         );
         if (!attach.ok) throw new Error("Uploaded, but couldn't attach it to the checklist item");
