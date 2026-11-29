@@ -3,7 +3,13 @@
 import { useState } from "react";
 import useSWR from "swr";
 import { api, fetcher } from "@/lib/client";
-import { EmptyState, ErrorNote, Field, Modal, Spinner, Toggle } from "@/components/ui";
+import { EmptyState, ErrorNote, Field, Modal, Spinner } from "@/components/ui";
+import {
+  ChecklistItemsEditor,
+  toItems,
+  toSections,
+  type EditorSection,
+} from "@/components/ChecklistItemsEditor";
 
 type Item = {
   id?: string;
@@ -133,33 +139,11 @@ function ChecklistEditor({
   const [name, setName] = useState(template?.name ?? "");
   const [type, setType] = useState(template?.type ?? "TURNOVER");
   const [propertyId, setPropertyId] = useState(template?.propertyId ?? "");
-  const [items, setItems] = useState<Item[]>(template?.items ?? []);
+  const [sections, setSections] = useState<EditorSection[]>(() =>
+    toSections(template?.items ?? []),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const addItem = (section: string) =>
-    setItems((current) => [
-      ...current,
-      {
-        section,
-        title: "",
-        description: null,
-        position: current.length,
-        required: true,
-        photoRequired: false,
-      },
-    ]);
-
-  const updateItem = (index: number, patch: Partial<Item>) =>
-    setItems((current) => current.map((item, i) => (i === index ? { ...item, ...patch } : item)));
-
-  const move = (index: number, direction: -1 | 1) => {
-    const target = index + direction;
-    if (target < 0 || target >= items.length) return;
-    const next = [...items];
-    [next[index], next[target]] = [next[target], next[index]];
-    setItems(next.map((item, i) => ({ ...item, position: i })));
-  };
 
   const save = async () => {
     setBusy(true);
@@ -169,9 +153,7 @@ function ChecklistEditor({
         name,
         type,
         propertyId: propertyId || null,
-        items: items
-          .filter((item) => item.title.trim())
-          .map((item, index) => ({ ...item, position: index })),
+        items: toItems(sections),
       };
       if (template) {
         await api(`/api/checklists/${template.id}`, { method: "PATCH", json: payload });
@@ -185,8 +167,6 @@ function ChecklistEditor({
       setBusy(false);
     }
   };
-
-  const sections = [...new Set(items.map((item) => item.section))];
 
   return (
     <Modal open onClose={onClose} title={template ? "Edit checklist" : "New checklist"} wide>
@@ -221,94 +201,14 @@ function ChecklistEditor({
         </div>
 
         <p className="rounded-lg bg-ink-50 p-3 text-xs text-ink-600">
+          Drag an item by the dots on its left to move it, within a section or into another one.
           Tasks keep their own copy of these items, so editing a checklist never changes work
           that&apos;s already out with a cleaner.
         </p>
 
-        <div className="space-y-4">
-          {sections.map((section) => (
-            <div key={section} className="space-y-2">
-              <input
-                className="input font-semibold"
-                value={section}
-                onChange={(event) => {
-                  const next = event.target.value;
-                  setItems((current) =>
-                    current.map((item) =>
-                      item.section === section ? { ...item, section: next } : item,
-                    ),
-                  );
-                }}
-              />
-              {items.map((item, index) =>
-                item.section !== section ? null : (
-                  <div key={index} className="flex items-start gap-2 rounded-lg border border-ink-100 p-2">
-                    <div className="flex flex-col">
-                      <button
-                        type="button"
-                        className="btn-ghost px-1 py-0 text-xs"
-                        onClick={() => move(index, -1)}
-                      >
-                        ▲
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-ghost px-1 py-0 text-xs"
-                        onClick={() => move(index, 1)}
-                      >
-                        ▼
-                      </button>
-                    </div>
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <input
-                        className="input"
-                        placeholder="What to do"
-                        value={item.title}
-                        onChange={(e) => updateItem(index, { title: e.target.value })}
-                      />
-                      <input
-                        className="input text-sm"
-                        placeholder="Extra detail (optional)"
-                        value={item.description ?? ""}
-                        onChange={(e) => updateItem(index, { description: e.target.value || null })}
-                      />
-                      <div className="flex flex-wrap gap-4">
-                        <Toggle
-                          checked={item.required}
-                          onChange={(value) => updateItem(index, { required: value })}
-                          label="Required to finish"
-                        />
-                        <Toggle
-                          checked={item.photoRequired}
-                          onChange={(value) => updateItem(index, { photoRequired: value })}
-                          label="Photo expected"
-                        />
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn-ghost px-2 py-1"
-                      onClick={() => setItems(items.filter((_, i) => i !== index))}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ),
-              )}
-              <button type="button" className="btn-secondary" onClick={() => addItem(section)}>
-                + Add item to {section}
-              </button>
-            </div>
-          ))}
+        <div>
+          <ChecklistItemsEditor sections={sections} setSections={setSections} />
         </div>
-
-        <button
-          type="button"
-          className="btn-secondary"
-          onClick={() => addItem(`Section ${sections.length + 1}`)}
-        >
-          + Add a section
-        </button>
 
         <ErrorNote error={error} />
         <div className="flex justify-end gap-2 border-t border-ink-100 pt-3">
