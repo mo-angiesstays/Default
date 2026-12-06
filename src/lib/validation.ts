@@ -140,6 +140,8 @@ export const updateTaskSchema = z.object({
   status: taskStatusEnum.optional(),
   priority: priorityEnum.optional(),
   assigneeId: z.string().nullish(),
+  /** Everyone on the job, lead first. Replaces whoever was on it. */
+  assigneeIds: z.array(z.string().min(1)).max(6).optional(),
   scheduledStart: optionalDateish,
   scheduledEnd: optionalDateish,
   dueAt: optionalDateish,

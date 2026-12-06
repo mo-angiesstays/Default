@@ -50,14 +50,34 @@ export async function getOrCreatePropertyChannel(propertyId: string) {
   });
 }
 
-/** Per-task thread: the assignee and the managers. */
+/**
+ * Lets people added to a job after its thread was opened into that thread.
+ * Does nothing when the job has no thread yet — it is created with everyone
+ * on the job the first time somebody opens it.
+ */
+export async function addTaskChannelMembers(taskId: string, userIds: string[]) {
+  if (!userIds.length) return;
+  const channel = await prisma.chatChannel.findUnique({ where: { taskId }, select: { id: true } });
+  if (!channel) return;
+  await prisma.channelMember.createMany({
+    data: userIds.map((userId) => ({ channelId: channel.id, userId })),
+    skipDuplicates: true,
+  });
+}
+
+/** Per-task thread: everyone on the job and the managers. */
 export async function getOrCreateTaskChannel(taskId: string) {
   const existing = await prisma.chatChannel.findUnique({ where: { taskId } });
   if (existing) return existing;
 
   const task = await prisma.task.findUniqueOrThrow({
     where: { id: taskId },
-    select: { title: true, assigneeId: true, createdById: true },
+    select: {
+      title: true,
+      assigneeId: true,
+      createdById: true,
+      helpers: { select: { userId: true } },
+    },
   });
   const managers = await prisma.user.findMany({
     where: { role: "MANAGER", active: true },
@@ -66,7 +86,12 @@ export async function getOrCreateTaskChannel(taskId: string) {
 
   const memberIds = [
     ...new Set(
-      [...managers.map((m) => m.id), task.assigneeId, task.createdById].filter(
+      [
+        ...managers.map((m) => m.id),
+        task.assigneeId,
+        ...task.helpers.map((h) => h.userId),
+        task.createdById,
+      ].filter(
         (id): id is string => Boolean(id),
       ),
     ),

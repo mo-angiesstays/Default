@@ -71,6 +71,7 @@ type TaskDetail = {
   googleSyncError: string | null;
   assigneeId: string | null;
   assignee: { id: string; name: string; email: string; phone: string | null; avatarColor: string } | null;
+  helpers: { user: { id: string; name: string; avatarColor: string } }[];
   property: {
     id: string;
     name: string;
@@ -119,7 +120,12 @@ export function TaskDetailView({
 
   const task = data.task;
   const isManager = viewer.role === "MANAGER";
-  const isAssignee = task.assigneeId === viewer.id;
+  // Lead first, then anyone helping: a duo clean has two people here.
+  const people = [
+    ...(task.assignee ? [task.assignee] : []),
+    ...task.helpers.map((helper) => helper.user),
+  ];
+  const isAssignee = people.some((person) => person.id === viewer.id);
   const canWork = isManager || isAssignee;
 
   const done = task.checklistItems.filter((item) => item.completed).length;
@@ -209,11 +215,15 @@ export function TaskDetailView({
           </div>
           <div>
             <p className="text-xs uppercase tracking-wide text-ink-400">Assigned to</p>
-            {task.assignee ? (
-              <span className="flex items-center gap-1.5">
-                <Avatar name={task.assignee.name} color={task.assignee.avatarColor} size={20} />
-                {task.assignee.name}
-              </span>
+            {people.length ? (
+              <ul className="space-y-1">
+                {people.map((person) => (
+                  <li key={person.id} className="flex items-center gap-1.5">
+                    <Avatar name={person.name} color={person.avatarColor} size={20} />
+                    {person.name}
+                  </li>
+                ))}
+              </ul>
             ) : (
               <span className="text-ochre-600">Nobody yet</span>
             )}
@@ -394,7 +404,9 @@ export function TaskDetailView({
         <PropertyInfo property={task.property} reservation={task.reservation} />
 
         <div className="space-y-4">
-          {isManager ? <AssignPanel taskId={task.id} onAssigned={() => mutate()} /> : null}
+          {isManager ? (
+            <AssignPanel taskId={task.id} people={people} onAssigned={() => mutate()} />
+          ) : null}
           <CommentThread taskId={task.id} comments={task.comments} onPosted={() => mutate()} />
         </div>
       </div>
@@ -464,26 +476,38 @@ function ChecklistRow({
 
   const needsPhoto = item.photoRequired && !photos.length;
 
+  const photosRef = useRef(photos);
+  photosRef.current = photos;
+
+  // Each change is sent as "add this one" or "remove this one", never as the
+  // whole list. On a duo clean two people add photos to the same item from two
+  // phones, and a whole list from either would wipe out the other's.
   const setPhoto = (urls: string[]) => {
+    const before = photosRef.current;
+    const changes = [
+      ...urls.filter((url) => !before.includes(url)).map((url) => ({ addPhotoUrl: url })),
+      ...before.filter((url) => !urls.includes(url)).map((url) => ({ removePhotoUrl: url })),
+    ];
+    photosRef.current = urls;
     setPhotos(urls);
     setPhotoError(null);
-    unsaved.current += 1;
-    saves.current = saves.current
-      .then(() =>
-        api(`/api/tasks/${taskId}/checklist/${item.id}`, {
-          method: "PATCH",
-          json: { photoUrls: urls },
-        }),
-      )
-      .catch((caught: unknown) =>
-        setPhotoError(
-          caught instanceof Error ? caught.message : "Couldn't save the photo to this item",
-        ),
-      )
-      .finally(() => {
-        unsaved.current -= 1;
-        if (unsaved.current === 0) onChanged();
-      });
+
+    for (const change of changes) {
+      unsaved.current += 1;
+      saves.current = saves.current
+        .then(() =>
+          api(`/api/tasks/${taskId}/checklist/${item.id}`, { method: "PATCH", json: change }),
+        )
+        .catch((caught: unknown) =>
+          setPhotoError(
+            caught instanceof Error ? caught.message : "Couldn't save the photo to this item",
+          ),
+        )
+        .finally(() => {
+          unsaved.current -= 1;
+          if (unsaved.current === 0) onChanged();
+        });
+    }
   };
 
   return (
@@ -512,7 +536,7 @@ function ChecklistRow({
             <PhotoCapture
               value={photos}
               onChange={setPhoto}
-              max={12}
+              max={100}
               label={photos.length ? "Add photos" : "Take photos"}
               queueTarget={{ kind: "checklist-item", taskId, itemId: item.id }}
             />

@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { badRequest, handler, ok, parseBody, requireUser } from "@/lib/api";
 import { prisma } from "@/lib/db";
+import { HELPERS_INCLUDE, onTask } from "@/lib/task-people";
 import { createTask } from "@/lib/tasks";
 import { createTaskSchema, taskStatusEnum, taskTypeEnum } from "@/lib/validation";
 
@@ -11,14 +12,19 @@ export const GET = handler(async (request: Request) => {
   const params = new URL(request.url).searchParams;
 
   const where: Prisma.TaskWhereInput = {};
+  // Conditions that are themselves an OR go here so they can't overwrite one
+  // another: "on the job as lead or helper" and the text search both are.
+  const and: Prisma.TaskWhereInput[] = [];
 
-  // Cleaners and maintenance only ever see their own board.
+  // Cleaners and maintenance only ever see their own board, which includes the
+  // jobs they are helping on.
   const mine = params.get("mine") === "true" || viewer.role !== "MANAGER";
-  if (mine) where.assigneeId = viewer.id;
+  if (mine) and.push(onTask(viewer.id));
 
   const assigneeId = params.get("assigneeId");
   if (assigneeId && viewer.role === "MANAGER") {
-    where.assigneeId = assigneeId === "unassigned" ? null : assigneeId;
+    if (assigneeId === "unassigned") where.assigneeId = null;
+    else and.push(onTask(assigneeId));
   }
 
   // An archived property's work is hidden everywhere except when somebody
@@ -54,12 +60,15 @@ export const GET = handler(async (request: Request) => {
 
   const search = params.get("q");
   if (search) {
-    where.OR = [
-      { title: { contains: search, mode: "insensitive" } },
-      { description: { contains: search, mode: "insensitive" } },
-      { property: { name: { contains: search, mode: "insensitive" } } },
-    ];
+    and.push({
+      OR: [
+        { title: { contains: search, mode: "insensitive" } },
+        { description: { contains: search, mode: "insensitive" } },
+        { property: { name: { contains: search, mode: "insensitive" } } },
+      ],
+    });
   }
+  if (and.length) where.AND = and;
 
   const take = Math.min(Number(params.get("limit") ?? 200), 500);
 
@@ -70,6 +79,7 @@ export const GET = handler(async (request: Request) => {
     include: {
       property: { select: { id: true, name: true, city: true, color: true, timezone: true } },
       assignee: { select: { id: true, name: true, avatarColor: true } },
+      helpers: HELPERS_INCLUDE,
       _count: {
         select: {
           checklistItems: true,

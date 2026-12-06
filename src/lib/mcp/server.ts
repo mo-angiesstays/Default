@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Prisma, TaskStatus } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { HELPERS_INCLUDE, onTask, peopleLabel } from "@/lib/task-people";
 import { env } from "@/lib/env";
 import {
   assertCanWrite,
@@ -71,9 +72,13 @@ export function instructionsFor(identity: McpIdentity): string {
  */
 export function buildTools(identity: McpIdentity): ToolDefinition[] {
 
-  /** Non-managers are pinned to their own tasks at the query level. */
+  /**
+   * Non-managers are pinned to their own tasks at the query level — the ones
+   * they lead and the ones they help on. Wrapped in AND so a tool that adds
+   * its own OR (overdue, for one) can't replace it.
+   */
   const scope = (): Prisma.TaskWhereInput =>
-    isManager(identity) ? {} : { assigneeId: identity.userId };
+    isManager(identity) ? {} : { AND: [onTask(identity.userId)] };
 
   const zone = identity.timezone;
 
@@ -134,12 +139,13 @@ export function buildTools(identity: McpIdentity): ToolDefinition[] {
       }
 
       if (assignee && isManager(identity)) {
-        where.assignee = {
+        const person: Prisma.UserWhereInput = {
           OR: [
             { name: { contains: assignee, mode: "insensitive" } },
             { email: { contains: assignee, mode: "insensitive" } },
           ],
         };
+        where.AND = [{ OR: [{ assignee: person }, { helpers: { some: { user: person } } }] }];
       }
       where.property = {
         active: true,
@@ -153,6 +159,7 @@ export function buildTools(identity: McpIdentity): ToolDefinition[] {
         include: {
           property: { select: { name: true, city: true, timezone: true } },
           assignee: { select: { name: true } },
+          helpers: HELPERS_INCLUDE,
           _count: { select: { checklistItems: true, carriedIssues: true } },
           checklistItems: { where: { completed: true }, select: { id: true } },
         },
@@ -167,7 +174,7 @@ export function buildTools(identity: McpIdentity): ToolDefinition[] {
             : "unscheduled",
           TASK_TYPE_LABEL[task.type],
           task.property.name,
-          task.assignee?.name ?? "UNASSIGNED",
+          peopleLabel(task.assignee, task.helpers) ?? "UNASSIGNED",
           TASK_STATUS_LABEL[task.status],
         ];
         const extras = [
@@ -197,6 +204,7 @@ export function buildTools(identity: McpIdentity): ToolDefinition[] {
         include: {
           property: true,
           assignee: { select: { name: true, phone: true } },
+          helpers: HELPERS_INCLUDE,
           reservation: { select: { guestName: true, sameDayTurn: true, checkOut: true } },
           checklistItems: { orderBy: { position: "asc" } },
           carriedIssues: { include: { issue: { include: { reportedBy: { select: { name: true } } } } } },
@@ -216,7 +224,7 @@ export function buildTools(identity: McpIdentity): ToolDefinition[] {
         `Status: ${TASK_STATUS_LABEL[task.status]} · Priority: ${task.priority.toLowerCase()}`,
         `Scheduled: ${task.scheduledStart ? formatInZone(task.scheduledStart, tz) : "unscheduled"}`,
         task.dueAt ? `Must finish by: ${formatInZone(task.dueAt, tz)}` : null,
-        `Assigned to: ${task.assignee?.name ?? "nobody yet"}`,
+        `Assigned to: ${peopleLabel(task.assignee, task.helpers) ?? "nobody yet"}`,
         task.assignmentReason ? `Why: ${task.assignmentReason}` : null,
         task.reservation?.sameDayTurn ? `SAME-DAY TURN — the next guest arrives today.` : null,
         task.description ? `\nNotes: ${task.description}` : null,
@@ -271,7 +279,7 @@ export function buildTools(identity: McpIdentity): ToolDefinition[] {
       if (!isManager(identity)) {
         where.OR = [
           { reportedById: identity.userId },
-          { property: { tasks: { some: { assigneeId: identity.userId } } } },
+          { property: { tasks: { some: onTask(identity.userId) } } },
         ];
       }
 
@@ -377,6 +385,16 @@ export function buildTools(identity: McpIdentity): ToolDefinition[] {
             },
             select: { scheduledStart: true, estimatedMinutes: true },
           },
+          helperTasks: {
+            where: {
+              task: {
+                scheduledStart: { gte: from, lte: to },
+                status: { notIn: ["CANCELLED", "COMPLETED", "VERIFIED"] },
+                property: { active: true },
+              },
+            },
+            select: { task: { select: { scheduledStart: true, estimatedMinutes: true } } },
+          },
           timeOff: { where: { startsAt: { lte: to }, endsAt: { gte: from } } },
         },
         orderBy: { name: "asc" },
@@ -391,10 +409,9 @@ export function buildTools(identity: McpIdentity): ToolDefinition[] {
       });
 
       const lines = staff.map((person) => {
-        const jobs = person.assignedTasks.length;
-        const hours = Math.round(
-          person.assignedTasks.reduce((s, t) => s + t.estimatedMinutes, 0) / 60,
-        );
+        const work = [...person.assignedTasks, ...person.helperTasks.map((h) => h.task)];
+        const jobs = work.length;
+        const hours = Math.round(work.reduce((s, t) => s + t.estimatedMinutes, 0) / 60);
         const off = person.timeOff.length ? " · has time off booked in this window" : "";
         return `- ${person.name} (${person.role.toLowerCase()}): ${jobs} job(s), ~${hours}h, cap ${person.maxDailyTasks}/day${off}`;
       });

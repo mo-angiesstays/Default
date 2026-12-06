@@ -17,7 +17,7 @@ type TeamMember = {
   maxDailyTasks: number;
   avatarColor: string;
   lastLoginAt: string | null;
-  _count: { assignedTasks: number };
+  _count: { assignedTasks: number; helperTasks?: number };
 };
 
 export default function TeamPage() {
@@ -73,7 +73,7 @@ export default function TeamPage() {
                       <p className="truncate font-medium text-ink-900">{member.name}</p>
                       <p className="truncate text-sm text-ink-500">{member.email}</p>
                       <p className="mt-1 text-xs text-ink-400">
-                        Max {member.maxDailyTasks}/day · {member._count.assignedTasks} assigned
+                        Max {member.maxDailyTasks}/day · {member._count.assignedTasks + (member._count.helperTasks ?? 0)} assigned
                         {member.lastLoginAt ? (
                           <>
                             {" · last in "}

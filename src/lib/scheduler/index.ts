@@ -119,6 +119,12 @@ export async function applyAssignment(
 ): Promise<boolean> {
   if (!proposal.chosenUserId) return false;
 
+  // Somebody already helping on the job who is now picked to lead it stops
+  // being listed twice.
+  await prisma.taskHelper.deleteMany({
+    where: { taskId: proposal.taskId, userId: proposal.chosenUserId },
+  });
+
   const task = await prisma.task.update({
     where: { id: proposal.taskId },
     data: {

@@ -23,6 +23,8 @@ export type TaskSummary = {
   estimatedMinutes: number;
   property: { id: string; name: string; city?: string | null; color?: string } | null;
   assignee: { id: string; name: string; avatarColor: string } | null;
+  /** Anyone on the job besides the lead. */
+  helpers?: { user: { id: string; name: string; avatarColor: string } }[];
   checklistDone?: number;
   checklistTotal?: number;
   openIssueCount?: number;
@@ -88,11 +90,33 @@ export function TaskCard({ task, showAssignee = true }: { task: TaskSummary; sho
         </div>
 
         {showAssignee && task.assignee ? (
-          <div className="shrink-0">
-            <Avatar name={task.assignee.name} color={task.assignee.avatarColor} size={30} />
+          <div
+            className="flex shrink-0 -space-x-2"
+            title={taskPeople(task)
+              .map((person) => person.name)
+              .join(" + ")}
+          >
+            {taskPeople(task).map((person) => (
+              <span key={person.id} className="rounded-full ring-2 ring-white">
+                <Avatar name={person.name} color={person.avatarColor} size={30} />
+              </span>
+            ))}
           </div>
         ) : null}
       </div>
     </Link>
   );
+}
+
+/** Lead first, then helpers. */
+export function taskPeople(
+  task: Pick<TaskSummary, "assignee" | "helpers">,
+): { id: string; name: string; avatarColor: string }[] {
+  return [...(task.assignee ? [task.assignee] : []), ...(task.helpers ?? []).map((h) => h.user)];
+}
+
+/** "Amy + Linda", or null when nobody is on the job. */
+export function taskPeopleLabel(task: Pick<TaskSummary, "assignee" | "helpers">): string | null {
+  const people = taskPeople(task);
+  return people.length ? people.map((person) => person.name).join(" + ") : null;
 }
