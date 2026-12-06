@@ -75,7 +75,10 @@ export default function PropertiesPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-semibold text-ink-900">Properties</h1>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Link href="/walkthrough" className="btn-secondary">
+            Video walkthrough
+          </Link>
           <button type="button" className="btn-secondary" disabled={importing} onClick={importListings}>
             {importing ? "Importing…" : "Import from Hostaway"}
           </button>

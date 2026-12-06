@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import useSWR from "swr";
 import type { Role } from "@prisma/client";
 import { api, fetcher } from "@/lib/client";
@@ -11,7 +11,6 @@ import { Avatar } from "@/components/ui";
 import { PendingUploads } from "@/components/PendingUploads";
 import {
   IconCalendar,
-  IconCamera,
   IconChat,
   IconChecklist,
   IconClock,
@@ -39,6 +38,8 @@ type NavItem = {
   Icon: IconComponent;
   roles?: Role[];
   badge?: number;
+  /** Starts a labelled group in the menu, e.g. the manager-only setup pages. */
+  group?: string;
 };
 
 export function AppShell({
@@ -55,19 +56,21 @@ export function AppShell({
   // Poll so badges stay live without a socket layer.
   const { data: me } = useSWR<Me>("/api/auth/me", fetcher, { refreshInterval: 20_000 });
 
+  // Day-to-day pages first, in the order the work flows; the pages a manager
+  // sets things up with sit in their own group underneath. Video walkthroughs
+  // are started from a property's page rather than from the menu.
   const nav: NavItem[] = ([
     { href: "/", label: "Dashboard", Icon: IconDashboard },
     { href: "/tasks", label: "Tasks", Icon: IconTasks },
     { href: "/calendar", label: "Calendar", Icon: IconCalendar },
+    { href: "/properties", label: "Properties", Icon: IconProperty, roles: ["MANAGER"] },
     { href: "/issues", label: "Issues", Icon: IconIssue },
     { href: "/chat", label: "Chat", Icon: IconChat, badge: me?.unreadChat },
     { href: "/timeclock", label: "Time clock", Icon: IconClock },
-    { href: "/walkthrough", label: "Walkthrough", Icon: IconCamera, roles: ["MANAGER"] },
-    { href: "/properties", label: "Properties", Icon: IconProperty, roles: ["MANAGER"] },
-    { href: "/team", label: "Team", Icon: IconTeam, roles: ["MANAGER"] },
-    { href: "/checklists", label: "Checklists", Icon: IconChecklist, roles: ["MANAGER"] },
-    { href: "/rules", label: "Scheduling", Icon: IconScheduling, roles: ["MANAGER"] },
-    { href: "/settings", label: "Settings", Icon: IconSettings, roles: ["MANAGER"] },
+    { href: "/checklists", label: "Checklists", Icon: IconChecklist, roles: ["MANAGER"], group: "Manage" },
+    { href: "/team", label: "Team", Icon: IconTeam, roles: ["MANAGER"], group: "Manage" },
+    { href: "/rules", label: "Scheduling", Icon: IconScheduling, roles: ["MANAGER"], group: "Manage" },
+    { href: "/settings", label: "Settings", Icon: IconSettings, roles: ["MANAGER"], group: "Manage" },
   ] satisfies NavItem[]).filter((item) => !item.roles || (item.roles as Role[]).includes(user.role));
 
   const signOut = async () => {
@@ -76,14 +79,22 @@ export function AppShell({
     router.refresh();
   };
 
+  // A walkthrough is reached from Properties, so that is what stays lit.
   const isActive = (href: string) =>
-    href === "/" ? pathname === "/" : pathname.startsWith(href);
+    href === "/"
+      ? pathname === "/"
+      : pathname.startsWith(href) || (href === "/properties" && pathname.startsWith("/walkthrough"));
 
   const navLinks = (
     <nav className="flex flex-col gap-0.5">
-      {nav.map((item) => (
+      {nav.map((item, index) => (
+        <Fragment key={item.href}>
+          {item.group && item.group !== nav[index - 1]?.group ? (
+            <p className="mt-4 px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-400/80">
+              {item.group}
+            </p>
+          ) : null}
         <Link
-          key={item.href}
           href={item.href}
           onClick={() => setMobileOpen(false)}
           className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-colors ${
@@ -100,6 +111,7 @@ export function AppShell({
             </span>
           ) : null}
         </Link>
+        </Fragment>
       ))}
     </nav>
   );
