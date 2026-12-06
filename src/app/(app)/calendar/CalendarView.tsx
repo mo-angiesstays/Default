@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import useSWR from "swr";
 import type { Role } from "@prisma/client";
 import { fetcher } from "@/lib/client";
@@ -18,6 +19,8 @@ const LIST_DAYS = 28;
 export function CalendarView({ role }: { role: Role }) {
   const [anchor, setAnchor] = useState(() => startOfWeek(new Date()));
   const [view, setView] = useState<View>("week");
+  // The day whose full list is open, and the box on screen it was opened from.
+  const [openDay, setOpenDay] = useState<{ day: Date; cell: DOMRect } | null>(null);
 
   // Remembers the last view somebody picked. A phone has no room for a
   // seven-column grid, so it starts on the list until told otherwise.
@@ -40,6 +43,7 @@ export function CalendarView({ role }: { role: Role }) {
   }, []);
 
   const changeView = (next: View) => {
+    setOpenDay(null);
     setView(next);
     setAnchor(homeAnchor(next));
     try {
@@ -83,7 +87,8 @@ export function CalendarView({ role }: { role: Role }) {
     return map;
   }, [data]);
 
-  const shift = (direction: number) =>
+  const shift = (direction: number) => {
+    setOpenDay(null);
     setAnchor((current) =>
       view === "list"
         ? addDays(current, direction * LIST_DAYS)
@@ -91,6 +96,7 @@ export function CalendarView({ role }: { role: Role }) {
           ? addDays(current, direction * 7)
           : new Date(current.getFullYear(), current.getMonth() + direction, 1),
     );
+  };
 
   const rangeLabel =
     view === "list"
@@ -172,6 +178,7 @@ export function CalendarView({ role }: { role: Role }) {
           return (
             <div
               key={day.toISOString()}
+              data-day
               className={`min-h-28 bg-white p-1.5 ${outOfMonth ? "opacity-40" : ""}`}
             >
               <p
@@ -200,7 +207,22 @@ export function CalendarView({ role }: { role: Role }) {
                   </Link>
                 ))}
                 {tasks.length > 4 ? (
-                  <p className="px-1 text-[11px] text-ink-400">+{tasks.length - 4} more</p>
+                  <button
+                    type="button"
+                    aria-haspopup="dialog"
+                    aria-label={`${tasks.length - 4} more on ${day.toLocaleDateString(undefined, {
+                      weekday: "long",
+                      month: "long",
+                      day: "numeric",
+                    })}: show all ${tasks.length}`}
+                    className="block w-full rounded px-1 py-0.5 text-left text-[11px] font-medium text-ink-600 hover:bg-ink-100 hover:text-ink-900"
+                    onClick={(event) => {
+                      const cell = event.currentTarget.closest("[data-day]") ?? event.currentTarget;
+                      setOpenDay({ day, cell: cell.getBoundingClientRect() });
+                    }}
+                  >
+                    +{tasks.length - 4} more
+                  </button>
                 ) : null}
               </div>
             </div>
@@ -208,6 +230,16 @@ export function CalendarView({ role }: { role: Role }) {
         })}
       </div>
       )}
+
+      {openDay && view !== "list" ? (
+        <DayPopover
+          day={openDay.day}
+          cell={openDay.cell}
+          tasks={byDay.get(dayKey(openDay.day)) ?? []}
+          showPeople={role === "MANAGER"}
+          onClose={() => setOpenDay(null)}
+        />
+      ) : null}
 
       {!isLoading && !data?.tasks.length ? (
         <EmptyState
@@ -220,6 +252,144 @@ export function CalendarView({ role }: { role: Role }) {
         />
       ) : null}
     </div>
+  );
+}
+
+/**
+ * Everything on one day, opened from the "+3 more" under a full day box, the
+ * way Google Calendar does it: a card that sits over the day it belongs to and
+ * goes away when anything else is clicked.
+ *
+ * It is drawn on top of the page rather than inside the grid, because the grid
+ * clips whatever hangs over its rounded edge and a day in the last column or
+ * the bottom row would lose half its card.
+ */
+function DayPopover({
+  day,
+  cell,
+  tasks,
+  showPeople,
+  onClose,
+}: {
+  day: Date;
+  cell: DOMRect;
+  tasks: TaskSummary[];
+  showPeople: boolean;
+  onClose: () => void;
+}) {
+  const card = useRef<HTMLDivElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+
+  // Over the day it was opened from, pulled back inside the window where the
+  // day is near an edge.
+  useLayoutEffect(() => {
+    const node = card.current;
+    if (!node) return;
+    const margin = 8;
+    const { width, height } = node.getBoundingClientRect();
+    const left = cell.left + cell.width / 2 - width / 2;
+    const top = cell.top - 12;
+    setPlace({
+      left: Math.max(margin, Math.min(left, window.innerWidth - width - margin)),
+      top: Math.max(margin, Math.min(top, window.innerHeight - height - margin)),
+    });
+  }, [cell, tasks.length]);
+
+  // Kept in a ref so the listeners below are set up once per opening, not
+  // again each time the calendar refreshes behind the card.
+  const close = useRef(onClose);
+  close.current = onClose;
+
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    closeButton.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close.current();
+    };
+    // The card is pinned to the window, so once the page moves under it it is
+    // no longer over its day.
+    const onMove = (event: Event) => {
+      if (card.current?.contains(event.target as Node)) return;
+      close.current();
+    };
+    const onResize = () => close.current();
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onMove, true);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onMove, true);
+      window.removeEventListener("resize", onResize);
+      opener?.focus?.();
+    };
+  }, []);
+
+  const sorted = [...tasks].sort(
+    (a, b) => new Date(a.scheduledStart!).getTime() - new Date(b.scheduledStart!).getTime(),
+  );
+  const label = day.toLocaleDateString(undefined, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  });
+
+  return createPortal(
+    <div className="fixed inset-0 z-40" onClick={onClose}>
+      <div
+        ref={card}
+        role="dialog"
+        aria-label={`Jobs on ${label}`}
+        onClick={(event) => event.stopPropagation()}
+        style={{
+          left: place?.left ?? 0,
+          top: place?.top ?? 0,
+          visibility: place ? "visible" : "hidden",
+        }}
+        className="fixed flex max-h-[min(28rem,calc(100vh-1rem))] w-72 max-w-[calc(100vw-1rem)] flex-col rounded-xl border border-ink-200 bg-white shadow-xl"
+      >
+        <div className="relative px-3 pb-1 pt-3 text-center">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-500">
+            {day.toLocaleDateString(undefined, { weekday: "short" })}
+          </p>
+          <p className="text-2xl font-semibold leading-tight text-ink-900">{day.getDate()}</p>
+          <button
+            ref={closeButton}
+            type="button"
+            aria-label="Close"
+            className="btn-ghost absolute right-1.5 top-1.5 px-2 py-1"
+            onClick={onClose}
+          >
+            ✕
+          </button>
+        </div>
+        <ul className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2 pt-1">
+          {sorted.map((task) => (
+            <li key={task.id}>
+              <Link
+                href={`/tasks/${task.id}`}
+                className={`block rounded-md px-2 py-1.5 text-xs ring-1 ring-inset hover:brightness-95 ${
+                  TASK_STATUS_CLASS[task.status]
+                }`}
+              >
+                <span className="block truncate font-medium">
+                  {new Date(task.scheduledStart!).toLocaleTimeString(undefined, {
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}{" "}
+                  {task.property?.name ?? task.title}
+                </span>
+                <span className="block truncate opacity-80">
+                  {TASK_TYPE_LABEL[task.type]}
+                  {showPeople ? ` · ${taskPeopleLabel(task) ?? "Unassigned"}` : ""}
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>,
+    document.body,
   );
 }
 

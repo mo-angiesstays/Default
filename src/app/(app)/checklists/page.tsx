@@ -202,6 +202,8 @@ function ChecklistEditor({
 
         <p className="rounded-lg bg-ink-50 p-3 text-xs text-ink-600">
           Drag an item by the dots on its left to move it, within a section or into another one.
+          To move a whole section (all of Kitchen, say), drag the dots beside its name or use
+          its arrows.
           Tasks keep their own copy of these items, so editing a checklist never changes work
           that&apos;s already out with a cleaner.
         </p>
