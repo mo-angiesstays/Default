@@ -17,9 +17,19 @@ import { runCalendarSync } from "../src/lib/integrations/google-calendar";
 import { runDeepCleanGeneration } from "../src/lib/jobs/deep-clean";
 import { runHostawaySync } from "../src/lib/jobs/hostaway-sync";
 import { runAutoScheduler } from "../src/lib/scheduler";
+import { isAutoAssignEnabled } from "../src/lib/settings";
 import { prisma } from "../src/lib/db";
 
-const STEPS: Record<string, { label: string; run: () => Promise<unknown>; enabled: () => boolean }> =
+type Step = {
+  label: string;
+  run: () => Promise<unknown>;
+  /** `named` is true when the step was asked for by name on the command line. */
+  enabled: (named: boolean) => boolean | Promise<boolean>;
+  /** Why the step was skipped, when it isn't a missing integration. */
+  skipped?: string;
+};
+
+const STEPS: Record<string, Step> =
   {
     hostaway: {
       label: "Hostaway reservation sync",
@@ -34,7 +44,10 @@ const STEPS: Record<string, { label: string; run: () => Promise<unknown>; enable
     schedule: {
       label: "Auto-assign unassigned work",
       run: () => runAutoScheduler({ daysAhead: 14 }),
-      enabled: () => true,
+      // Naming the step is a person asking for it; the setting governs the
+      // unattended run only.
+      enabled: (named) => named || isAutoAssignEnabled(),
+      skipped: "skipped, auto-assign is switched off in Settings",
     },
     calendar: {
       label: "Google Calendar push",
@@ -57,8 +70,8 @@ async function main() {
       continue;
     }
 
-    if (!step.enabled()) {
-      console.log(`⊘ ${step.label} — skipped, integration not configured`);
+    if (!(await step.enabled(requested.length > 0))) {
+      console.log(`⊘ ${step.label} — ${step.skipped ?? "skipped, integration not configured"}`);
       continue;
     }
 

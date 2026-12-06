@@ -232,6 +232,9 @@ const NOT_STAYS: Record<string, ReservationStatus> = {
   // out on its own. Both look like bookings in the feed; neither is one.
   inquirynotpossible: "INQUIRY",
   expired: "INQUIRY",
+  // A booking request that was turned down. Seen in the live feed; it was
+  // raising the "unrecognised status" warning on every hourly run.
+  declined: "INQUIRY",
 };
 
 export type ReservationClassification = {

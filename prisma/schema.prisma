@@ -414,6 +414,10 @@ model TaskChecklistItem {
   completedById String?
   completedBy   User?     @relation(fields: [completedById], references: [id], onDelete: SetNull)
   notes         String?
+  /// Every photo attached to this item, in the order they were taken.
+  photoUrls     String[]  @default([])
+  /// The first of photoUrls, kept in step with it. It predates photoUrls and
+  /// is what "has this item got its photo yet" is asked of.
   photoUrl      String?
 
   @@index([taskId, position])

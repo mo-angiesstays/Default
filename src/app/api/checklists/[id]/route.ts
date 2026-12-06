@@ -1,4 +1,4 @@
-import { handler, notFound, ok, parseBody, requireManager, requireUser } from "@/lib/api";
+import { handler, notFound, ok, parsePatch, requireManager, requireUser } from "@/lib/api";
 import { prisma } from "@/lib/db";
 import { updateChecklistTemplateSchema } from "@/lib/validation";
 
@@ -30,7 +30,7 @@ export const GET = handler(async (_request: Request, context: Context) => {
 export const PATCH = handler(async (request: Request, context: Context) => {
   await requireManager();
   const { id } = await context.params;
-  const input = await parseBody(request, updateChecklistTemplateSchema);
+  const input = await parsePatch(request, updateChecklistTemplateSchema);
 
   const data: Record<string, unknown> = {};
   if (input.name !== undefined) data.name = input.name;

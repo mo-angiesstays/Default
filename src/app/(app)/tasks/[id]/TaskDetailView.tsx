@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import type { Role } from "@prisma/client";
 import { api, fetcher } from "@/lib/client";
@@ -32,7 +32,7 @@ type ChecklistItem = {
   photoRequired: boolean;
   completed: boolean;
   notes: string | null;
-  photoUrl: string | null;
+  photoUrls: string[];
   completedBy: { name: string } | null;
   completedAt: string | null;
 };
@@ -128,7 +128,7 @@ export function TaskDetailView({
     (item) => item.required && !item.completed,
   ).length;
   const missingPhotos = task.checklistItems.filter(
-    (item) => item.photoRequired && !item.photoUrl,
+    (item) => item.photoRequired && !item.photoUrls.length,
   ).length;
   const blockers = untickedRequired + missingPhotos;
 
@@ -445,20 +445,45 @@ function ChecklistRow({
   onToggle: () => void;
   onChanged: () => void;
 }) {
-  const [saving, setSaving] = useState(false);
-  const needsPhoto = item.photoRequired && !item.photoUrl;
+  // The photos as the person sees them, ahead of the server. Several can be
+  // taken in one go and each finishes uploading on its own, so the list is
+  // updated here the moment one lands and the saves follow behind, one at a
+  // time and in order: two overlapping saves could otherwise arrive the wrong
+  // way round and leave the shorter list as the stored one.
+  const [photos, setPhotos] = useState(item.photoUrls);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const saves = useRef<Promise<unknown>>(Promise.resolve());
+  const unsaved = useRef(0);
 
-  const setPhoto = async (urls: string[]) => {
-    setSaving(true);
-    try {
-      await api(`/api/tasks/${taskId}/checklist/${item.id}`, {
-        method: "PATCH",
-        json: { photoUrl: urls[0] ?? null },
+  const serverPhotos = item.photoUrls.join("\n");
+  useEffect(() => {
+    // Take the server's list (a photo that uploaded from the offline queue,
+    // say) only when nothing of ours is still on its way there.
+    if (unsaved.current === 0) setPhotos(serverPhotos ? serverPhotos.split("\n") : []);
+  }, [serverPhotos]);
+
+  const needsPhoto = item.photoRequired && !photos.length;
+
+  const setPhoto = (urls: string[]) => {
+    setPhotos(urls);
+    setPhotoError(null);
+    unsaved.current += 1;
+    saves.current = saves.current
+      .then(() =>
+        api(`/api/tasks/${taskId}/checklist/${item.id}`, {
+          method: "PATCH",
+          json: { photoUrls: urls },
+        }),
+      )
+      .catch((caught: unknown) =>
+        setPhotoError(
+          caught instanceof Error ? caught.message : "Couldn't save the photo to this item",
+        ),
+      )
+      .finally(() => {
+        unsaved.current -= 1;
+        if (unsaved.current === 0) onChanged();
       });
-      onChanged();
-    } finally {
-      setSaving(false);
-    }
   };
 
   return (
@@ -485,17 +510,17 @@ function ChecklistRow({
         {item.photoRequired && canWork ? (
           <div className="mt-1.5">
             <PhotoCapture
-              value={item.photoUrl ? [item.photoUrl] : []}
+              value={photos}
               onChange={setPhoto}
-              max={1}
-              disabled={saving}
-              label="Photo"
+              max={12}
+              label={photos.length ? "Add photos" : "Take photos"}
               queueTarget={{ kind: "checklist-item", taskId, itemId: item.id }}
             />
+            {photoError ? <p className="mt-1 text-xs text-rust-700">{photoError}</p> : null}
           </div>
-        ) : item.photoUrl ? (
+        ) : photos.length ? (
           <div className="mt-1.5">
-            <PhotoStrip urls={[item.photoUrl]} size={56} />
+            <PhotoStrip urls={photos} size={56} />
           </div>
         ) : null}
 

@@ -14,6 +14,8 @@ import { atLocalTime } from "@/lib/time";
 export type SyncSummary = {
   listingsSeen: number;
   propertiesLinked: number;
+  /** Linked properties that are archived, and so were left alone. */
+  propertiesArchived: number;
   reservationsSeen: number;
   reservationsUpserted: number;
   tasksCreated: number;
@@ -93,6 +95,7 @@ export async function syncReservationsAndTurnovers(options?: {
   const summary: SyncSummary = {
     listingsSeen: 0,
     propertiesLinked: 0,
+    propertiesArchived: 0,
     reservationsSeen: 0,
     reservationsUpserted: 0,
     tasksCreated: 0,
@@ -109,7 +112,8 @@ export async function syncReservationsAndTurnovers(options?: {
     where: { hostawayListingId: { not: null } },
   });
   const byListing = new Map(properties.map((p) => [p.hostawayListingId!, p]));
-  summary.propertiesLinked = properties.length;
+  summary.propertiesLinked = properties.filter((p) => p.active).length;
+  summary.propertiesArchived = properties.length - summary.propertiesLinked;
   summary.listingsSeen = new Set(reservations.map((r) => String(r.listingMapId))).size;
 
   // Group by listing so we can spot back-to-back bookings.
@@ -132,6 +136,10 @@ export async function syncReservationsAndTurnovers(options?: {
       unmatched.add(listingId);
       continue;
     }
+    // Archived: known, and deliberately switched off. No tasks are created or
+    // moved while it is, and nothing needs remembering either — once restored,
+    // the next run sees the same reservations and catches the property up.
+    if (!property.active) continue;
 
     group.sort((a, b) => a.arrivalDate.localeCompare(b.arrivalDate));
     const zone = property.timezone || env.defaultTimezone;

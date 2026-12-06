@@ -24,7 +24,7 @@ services:
       - key: APP_URL
         sync: false
       - key: DEFAULT_TIMEZONE
-        value: America/New_York
+        value: America/Los_Angeles
       - key: STORAGE_DRIVER
         value: local
       - key: STORAGE_LOCAL_DIR

@@ -141,7 +141,10 @@ export function buildTools(identity: McpIdentity): ToolDefinition[] {
           ],
         };
       }
-      if (property) where.property = { name: { contains: property, mode: "insensitive" } };
+      where.property = {
+        active: true,
+        ...(property ? { name: { contains: property, mode: "insensitive" as const } } : {}),
+      };
 
       const tasks = await prisma.task.findMany({
         where,
@@ -370,6 +373,7 @@ export function buildTools(identity: McpIdentity): ToolDefinition[] {
             where: {
               scheduledStart: { gte: from, lte: to },
               status: { notIn: ["CANCELLED", "COMPLETED", "VERIFIED"] },
+              property: { active: true },
             },
             select: { scheduledStart: true, estimatedMinutes: true },
           },
@@ -379,7 +383,11 @@ export function buildTools(identity: McpIdentity): ToolDefinition[] {
       });
 
       const unassigned = await prisma.task.count({
-        where: { status: "UNASSIGNED", scheduledStart: { gte: from, lte: to } },
+        where: {
+          status: "UNASSIGNED",
+          scheduledStart: { gte: from, lte: to },
+          property: { active: true },
+        },
       });
 
       const lines = staff.map((person) => {

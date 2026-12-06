@@ -72,6 +72,34 @@ export async function parseBody<T>(request: Request, schema: ZodType<T>): Promis
   return schema.parse(json);
 }
 
+/**
+ * parseBody for an update: validates the same way, then keeps only the fields
+ * the caller actually sent.
+ *
+ * The update schemas are the create schemas made partial, and a partial schema
+ * still fills in every default. So a request that changed one field came back
+ * from validation carrying all the others at their defaults, and was written
+ * as such: renaming a property put its timezone, check-out time and colour back
+ * to the defaults, and switching a checklist off emptied its items. Whatever
+ * was not in the request must not be in the update.
+ */
+export async function parsePatch<T extends Record<string, unknown>>(
+  request: Request,
+  schema: ZodType<T>,
+): Promise<Partial<T>> {
+  let json: unknown;
+  try {
+    json = await request.json();
+  } catch {
+    throw badRequest("Request body must be JSON");
+  }
+  const parsed = schema.parse(json);
+  const sent = new Set(json && typeof json === "object" ? Object.keys(json) : []);
+  return Object.fromEntries(
+    Object.entries(parsed).filter(([key]) => sent.has(key)),
+  ) as Partial<T>;
+}
+
 export function parseQuery<T>(request: Request, schema: ZodType<T>): T {
   const params = new URL(request.url).searchParams;
   const raw: Record<string, string | string[]> = {};

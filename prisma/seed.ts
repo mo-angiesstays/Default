@@ -6,6 +6,12 @@ import bcrypt from "bcryptjs";
 
 const prisma = new PrismaClient();
 
+// The demo logins are published in the README, so anywhere reachable from the
+// internet should set SEED_PASSWORD rather than ship the documented one.
+const DEFAULT_DEMO_PASSWORD = "changeme123";
+const DEMO_PASSWORD = process.env.SEED_PASSWORD || DEFAULT_DEMO_PASSWORD;
+const DEMO_TIMEZONE = process.env.DEFAULT_TIMEZONE || "America/New_York";
+
 /**
  * Seeds a demo team, two properties, the two default checklists and a few
  * scheduling rules — enough to click through every screen. Safe to re-run.
@@ -79,7 +85,7 @@ async function upsertUser(input: {
       skills: input.skills ?? [],
       avatarColor: input.color,
       maxDailyTasks: input.maxDailyTasks ?? 4,
-      timezone: "America/New_York",
+      timezone: DEMO_TIMEZONE,
       // Short-term rental turnovers happen every day of the week, so the
       // default window is 7 days, 8am–8pm. Managers narrow this per person.
       availability: {
@@ -137,13 +143,20 @@ async function upsertChecklist(
 }
 
 async function main() {
+  // For a start-up script that seeds on every boot: only a brand-new database
+  // gets the demo data, so a restart never puts back accounts someone removed.
+  if (process.env.SEED_ONLY_IF_EMPTY === "true" && (await prisma.user.count()) > 0) {
+    console.log("Seed skipped: this database already has users.");
+    return;
+  }
+
   console.log("Seeding…");
 
   const manager = await upsertUser({
     email: "manager@example.com",
     name: "Alex Morgan",
     role: "MANAGER",
-    password: "changeme123",
+    password: DEMO_PASSWORD,
     color: "#475a3b",
   });
 
@@ -151,7 +164,7 @@ async function main() {
     email: "maria@example.com",
     name: "Maria Santos",
     role: "CLEANER",
-    password: "changeme123",
+    password: DEMO_PASSWORD,
     skills: ["deep-clean", "laundry"],
     color: "#ad7247",
     maxDailyTasks: 3,
@@ -161,7 +174,7 @@ async function main() {
     email: "jamie@example.com",
     name: "Jamie Lee",
     role: "CLEANER",
-    password: "changeme123",
+    password: DEMO_PASSWORD,
     skills: ["laundry"],
     color: "#4a7f5b",
   });
@@ -170,7 +183,7 @@ async function main() {
     email: "sam@example.com",
     name: "Sam Rivera",
     role: "MAINTENANCE",
-    password: "changeme123",
+    password: DEMO_PASSWORD,
     skills: ["plumbing", "electrical", "hvac"],
     color: "#b2822f",
   });
@@ -299,12 +312,16 @@ async function main() {
   console.log(`
 Seed complete.
 
-  Manager      manager@example.com  / changeme123
-  Cleaner      maria@example.com    / changeme123
-  Cleaner      jamie@example.com    / changeme123
-  Maintenance  sam@example.com      / changeme123
+  Manager      manager@example.com
+  Cleaner      maria@example.com
+  Cleaner      jamie@example.com
+  Maintenance  sam@example.com
 
-Change these passwords before putting anything real in.
+${
+  DEMO_PASSWORD === DEFAULT_DEMO_PASSWORD
+    ? `Password for all four: ${DEFAULT_DEMO_PASSWORD}\nChange these passwords before putting anything real in.`
+    : "Password for all four: the value of SEED_PASSWORD."
+}
 Checklists: "${turnoverList.name}", "${deepCleanList.name}".
 Manager id: ${manager.id}, maintenance id: ${sam.id}
 `);
