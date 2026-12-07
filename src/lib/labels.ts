@@ -77,7 +77,7 @@ export const ISSUE_STATUS_LABEL: Record<IssueStatus, string> = {
   OPEN: "Open",
   ACKNOWLEDGED: "Acknowledged",
   IN_PROGRESS: "Being fixed",
-  RESOLVED: "Resolved",
+  RESOLVED: "Closed",
 };
 
 export const ISSUE_STATUS_CLASS: Record<IssueStatus, string> = {

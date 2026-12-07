@@ -51,6 +51,10 @@ type CarriedIssue = {
     createdAt: string;
     photoUrls: string[];
     reportedBy: { name: string } | null;
+    originTaskId: string | null;
+    resolvedAt: string | null;
+    resolutionNotes: string | null;
+    resolvedBy: { name: string } | null;
   };
 };
 
@@ -140,6 +144,15 @@ export function TaskDetailView({
 
   const sections = [...new Set(task.checklistItems.map((item) => item.section))];
   const openIssues = task.carriedIssues.filter((carry) => carry.issue.status !== "RESOLVED");
+  // Closed issues stay on the visit as a record of what happened there, the
+  // ones reported on this very job first.
+  const closedIssues = task.carriedIssues
+    .filter((carry) => carry.issue.status === "RESOLVED")
+    .sort(
+      (a, b) =>
+        Number(b.issue.originTaskId === task.id) - Number(a.issue.originTaskId === task.id) ||
+        (b.issue.resolvedAt ?? "").localeCompare(a.issue.resolvedAt ?? ""),
+    );
 
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -354,6 +367,24 @@ export function TaskDetailView({
         </section>
       ) : null}
 
+      {closedIssues.length ? (
+        <section className="card card-pad space-y-2" aria-label="Closed issues">
+          <h2 className="section-title">Closed issues ({closedIssues.length})</h2>
+          <p className="text-xs text-ink-500">
+            Already dealt with. Kept here as a record of this visit.
+          </p>
+          <div className="space-y-2">
+            {closedIssues.map((carry) => (
+              <ClosedIssueRow
+                key={carry.id}
+                issue={carry.issue}
+                reportedHere={carry.issue.originTaskId === task.id}
+              />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       {total ? (
         <section className="card card-pad space-y-3">
           <div className="flex items-center justify-between gap-3">
@@ -555,6 +586,49 @@ function ChecklistRow({
         ) : null}
       </div>
     </li>
+  );
+}
+
+function ClosedIssueRow({
+  issue,
+  reportedHere,
+}: {
+  issue: CarriedIssue["issue"];
+  reportedHere: boolean;
+}) {
+  return (
+    <div className="rounded-lg border border-ink-200 bg-ink-50/60 p-3">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Chip className={ISSUE_STATUS_CLASS[issue.status]}>{ISSUE_STATUS_LABEL[issue.status]}</Chip>
+        <Chip className={SEVERITY_CLASS[issue.severity]}>{SEVERITY_LABEL[issue.severity]}</Chip>
+        <Chip className="bg-ink-100 text-ink-600 ring-ink-200">
+          {reportedHere ? "Reported on this job" : "Carried over from an earlier visit"}
+        </Chip>
+      </div>
+      <p className="mt-1.5 font-medium text-ink-700">{issue.title}</p>
+      {issue.description ? <p className="text-sm text-ink-500">{issue.description}</p> : null}
+      {issue.photoUrls.length ? (
+        <div className="mt-1.5">
+          <PhotoStrip urls={issue.photoUrls} size={56} />
+        </div>
+      ) : null}
+      <p className="mt-1 text-xs text-ink-400">
+        Reported by {issue.reportedBy?.name ?? "someone"} ·{" "}
+        <LocalTime value={issue.createdAt} format="relative" />
+      </p>
+      <p className="mt-1.5 rounded-md bg-moss-50 px-2.5 py-1.5 text-sm text-moss-900">
+        <span className="font-medium">
+          Closed by {issue.resolvedBy?.name ?? "someone"}
+          {issue.resolvedAt ? (
+            <>
+              {" "}
+              <LocalTime value={issue.resolvedAt} format="relative" />
+            </>
+          ) : null}
+        </span>
+        {issue.resolutionNotes ? <> — {issue.resolutionNotes}</> : null}
+      </p>
+    </div>
   );
 }
 

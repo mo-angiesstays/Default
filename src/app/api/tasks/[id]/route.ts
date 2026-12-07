@@ -94,7 +94,31 @@ export const GET = handler(async (_request: Request, context: Context) => {
     throw forbidden("That task isn't assigned to you");
   }
 
-  return ok({ task });
+  // An issue belongs on the visit it was reported on for good, closed or
+  // not. Older closed issues lost that link when they were closed, so they are
+  // put back here from the issue's own record of where it started.
+  const linked = new Set(task.carriedIssues.map((carry) => carry.issueId));
+  const reportedHere = await prisma.issue.findMany({
+    where: { originTaskId: id, id: { notIn: [...linked] } },
+    include: {
+      reportedBy: { select: { id: true, name: true } },
+      resolvedBy: { select: { id: true, name: true } },
+    },
+    orderBy: { createdAt: "asc" },
+  });
+  const carriedIssues = [
+    ...task.carriedIssues,
+    ...reportedHere.map((issue) => ({
+      id: `origin-${issue.id}`,
+      issueId: issue.id,
+      taskId: id,
+      acknowledged: true,
+      createdAt: issue.createdAt,
+      issue,
+    })),
+  ];
+
+  return ok({ task: { ...task, carriedIssues } });
 });
 
 /** Which status moves make sense from where. */
