@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api } from "@/lib/client";
+import { ApiError, api } from "@/lib/client";
 import { IconCamera } from "@/components/icons";
 import { enqueue, offlineSupported } from "@/lib/offline-queue";
 
@@ -20,6 +20,13 @@ import { enqueue, offlineSupported } from "@/lib/offline-queue";
  * browser before upload: a modern phone camera produces 4–12MB per shot, and
  * the people using this are often standing in a rural property on one bar of
  * signal. ~300KB uploads in a couple of seconds; 8MB frequently doesn't finish.
+ *
+ * A picture from the gallery is never shown, or even opened, at its full
+ * size except for the moment it is being shrunk, and only one is shrunk at a
+ * time. A current phone photo is 24 megapixels, close to 100MB once opened.
+ * Thirty picked together used to put six of them on screen as previews and
+ * open three more to shrink, about a gigabyte, at which point a phone's
+ * browser closes the page and reloads it with nothing uploaded.
  */
 
 export type UploadedPhoto = { id: string; url: string };
@@ -34,13 +41,24 @@ const JPEG_QUALITY = 0.82;
 const MAX_PARALLEL_UPLOADS = 3;
 /** Thumbnails shown before the rest are folded behind "Show all". */
 const THUMBNAILS_SHOWN = 12;
-/** Uploads in flight that get a thumbnail; the rest are a count. */
+/** Uploads in flight that get a tile; the rest are a count. */
 const PENDING_SHOWN = 6;
+/** Longest edge of the small picture shown while a photo uploads. */
+const THUMB_EDGE = 160;
+
+type Prepared = {
+  file: File;
+  width: number | null;
+  height: number | null;
+  /** A small copy for the tile, made while the picture was open anyway. */
+  thumbUrl: string | null;
+};
 
 type PendingUpload = {
   key: string;
   file: File;
-  previewUrl: string;
+  /** Shrunk and ready to send; kept so a retry does not open the original again. */
+  prepared?: Prepared;
   status: "waiting" | "uploading" | "failed";
   error?: string;
 };
@@ -82,9 +100,14 @@ export function PhotoCapture({
   const remaining = max - value.length - pending.length;
 
   const upload = useCallback(
-    async (key: string, file: File) => {
+    async (key: string, file: File, ready?: Prepared) => {
+      // Shrinking never fails: at worst it hands back the original.
+      const prepared = ready ?? (await downscale(file));
+      setPending((current) =>
+        current.map((item) => (item.key === key ? { ...item, prepared } : item)),
+      );
+
       try {
-        const prepared = await downscale(file);
         const form = new FormData();
         form.append("file", prepared.file);
         if (prepared.width) form.append("width", String(prepared.width));
@@ -95,11 +118,8 @@ export function PhotoCapture({
           body: form,
         });
 
-        setPending((current) => {
-          const match = current.find((item) => item.key === key);
-          if (match) URL.revokeObjectURL(match.previewUrl);
-          return current.filter((item) => item.key !== key);
-        });
+        if (prepared.thumbUrl) URL.revokeObjectURL(prepared.thumbUrl);
+        setPending((current) => current.filter((item) => item.key !== key));
         // Read the latest value at call time, and record this one straight
         // away: several uploads can land together, before the parent has
         // re-rendered with the first, and each must build on the one before.
@@ -110,11 +130,13 @@ export function PhotoCapture({
         const message = error instanceof Error ? error.message : "Upload failed";
 
         // Park it on the device so closing the tab doesn't lose the photo.
-        // Only possible when we know where it should end up.
+        // Only possible when we know where it should end up, and only worth
+        // doing when the request never arrived: a photo the server turned
+        // down would be turned down again every time the queue retried it,
+        // while the screen said it was waiting for signal.
         let parked = false;
-        if (queueTarget && offlineSupported()) {
+        if (queueTarget && offlineSupported() && !(error instanceof ApiError)) {
           try {
-            const prepared = await downscale(file);
             await enqueue({
               blob: prepared.file,
               filename: prepared.file.name,
@@ -128,6 +150,7 @@ export function PhotoCapture({
           }
         }
 
+        if (parked && prepared.thumbUrl) URL.revokeObjectURL(prepared.thumbUrl);
         setPending((current) =>
           parked
             ? current.filter((item) => item.key !== key)
@@ -146,7 +169,7 @@ export function PhotoCapture({
   valueRef.current = value;
 
   // Photos wait their turn here and go up a few at a time.
-  const waiting = useRef<{ key: string; file: File }[]>([]);
+  const waiting = useRef<{ key: string; file: File; prepared?: Prepared }[]>([]);
   const active = useRef(0);
   const uploadRef = useRef(upload);
   uploadRef.current = upload;
@@ -161,7 +184,7 @@ export function PhotoCapture({
         ),
       );
       // upload() deals with its own failures, so this always settles.
-      void uploadRef.current(next.key, next.file).finally(() => {
+      void uploadRef.current(next.key, next.file, next.prepared).finally(() => {
         active.current -= 1;
         pump();
       });
@@ -177,7 +200,6 @@ export function PhotoCapture({
     const added = accepted.map((file) => ({
       key: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       file,
-      previewUrl: URL.createObjectURL(file),
       status: "waiting" as const,
     }));
     if (!added.length) return;
@@ -192,12 +214,12 @@ export function PhotoCapture({
     setPending((current) =>
       current.map((p) => (p.key === item.key ? { ...p, status: "waiting", error: undefined } : p)),
     );
-    waiting.current.push({ key: item.key, file: item.file });
+    waiting.current.push({ key: item.key, file: item.file, prepared: item.prepared });
     pump();
   };
 
   const discard = (item: PendingUpload) => {
-    URL.revokeObjectURL(item.previewUrl);
+    if (item.prepared?.thumbUrl) URL.revokeObjectURL(item.prepared.thumbUrl);
     waiting.current = waiting.current.filter((entry) => entry.key !== item.key);
     setPending((current) => current.filter((p) => p.key !== item.key));
   };
@@ -231,6 +253,18 @@ export function PhotoCapture({
 
   const removeSaved = (url: string) => onChange(value.filter((u) => u !== url));
 
+  // The picker is emptied before it opens, so choosing the same photo twice
+  // in a row still counts as a choice. Not after the photos are read, which
+  // is where this used to be: on some phones the chosen files are temporary
+  // copies that belong to the picker, and emptying it while they wait their
+  // turn to upload can take them away. For the same reason it is left alone
+  // while anything from the last pick is still on its way.
+  const openPicker = (input: HTMLInputElement | null) => {
+    if (!input) return;
+    if (!pendingCount.current) input.value = "";
+    input.click();
+  };
+
   return (
     <div className="space-y-2">
       <input
@@ -240,10 +274,7 @@ export function PhotoCapture({
         accept="image/*"
         capture="environment"
         className="hidden"
-        onChange={(event) => {
-          handleFiles(event.target.files);
-          event.target.value = "";
-        }}
+        onChange={(event) => handleFiles(event.target.files)}
       />
       <input
         id={libraryInputId}
@@ -252,10 +283,7 @@ export function PhotoCapture({
         accept="image/*"
         multiple
         className="hidden"
-        onChange={(event) => {
-          handleFiles(event.target.files);
-          event.target.value = "";
-        }}
+        onChange={(event) => handleFiles(event.target.files)}
       />
 
       {value.length || pending.length ? (
@@ -301,15 +329,17 @@ export function PhotoCapture({
 
           {shownPending.map((item) => (
             <div key={item.key} className="relative">
-              <div className="h-20 w-20 overflow-hidden rounded-lg border border-ink-200 bg-ink-100">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={item.previewUrl}
-                  alt=""
-                  className={`h-full w-full object-cover ${
-                    item.status === "failed" ? "opacity-40" : "opacity-60"
-                  }`}
-                />
+              <div className="h-20 w-20 overflow-hidden rounded-lg border border-ink-200 bg-ink-200">
+                {item.prepared?.thumbUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={item.prepared.thumbUrl}
+                    alt=""
+                    className={`h-full w-full object-cover ${
+                      item.status === "failed" ? "opacity-40" : "opacity-60"
+                    }`}
+                  />
+                ) : null}
               </div>
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-0.5">
                 {item.status !== "failed" ? (
@@ -394,7 +424,7 @@ export function PhotoCapture({
             className="btn-secondary"
             onClick={() => {
               if (inAppCameraAvailable()) setCameraOpen(true);
-              else cameraRef.current?.click();
+              else openPicker(cameraRef.current);
             }}
           >
             <IconCamera size={15} /> {label}
@@ -402,7 +432,7 @@ export function PhotoCapture({
           <button
             type="button"
             className="btn-ghost text-sm"
-            onClick={() => libraryRef.current?.click()}
+            onClick={() => openPicker(libraryRef.current)}
           >
             Choose from gallery
           </button>
@@ -891,51 +921,128 @@ export function PhotoStrip({ urls, size = 64 }: { urls: string[]; size?: number 
 }
 
 /**
- * Shrinks a camera photo to something that uploads over a weak connection.
+ * One picture is opened at a time, across every photo control on the page.
+ * Opening is the expensive part: the shrunk copy is a few hundred KB, the
+ * opened original can be 100MB.
+ */
+let decodeTurn: Promise<unknown> = Promise.resolve();
+
+function downscale(file: File): Promise<Prepared> {
+  const mine = decodeTurn.then(() => shrink(file));
+  decodeTurn = mine.catch(() => undefined);
+  return mine;
+}
+
+/**
+ * Opens the picture, by whichever route this browser offers.
  *
  * `imageOrientation: "from-image"` is what stops photos arriving sideways:
  * phones record rotation in EXIF rather than rotating the pixels, and drawing
- * to a canvas discards that metadata. If anything here fails — an exotic
- * format, a browser without createImageBitmap — the original file is sent
- * unchanged rather than losing the photo.
+ * to a canvas discards that metadata. An image tag applies it on its own.
  */
-async function downscale(
-  file: File,
-): Promise<{ file: File; width: number | null; height: number | null }> {
+async function openImage(file: File): Promise<{
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  close: () => void;
+} | null> {
+  if (typeof createImageBitmap === "function") {
+    // With the option spelled out, then without it for a browser that
+    // rejects the option itself (turning the picture upright is the default
+    // behaviour in current ones).
+    for (const options of [{ imageOrientation: "from-image" } as ImageBitmapOptions, undefined]) {
+      try {
+        const bitmap = await createImageBitmap(file, options);
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          close: () => bitmap.close(),
+        };
+      } catch {
+        // Some browsers refuse a format here that an ordinary image tag
+        // opens without complaint; that is tried last.
+      }
+    }
+  }
+  const url = URL.createObjectURL(file);
   try {
-    if (typeof createImageBitmap !== "function") return { file, width: null, height: null };
+    const image = new Image();
+    image.decoding = "async";
+    image.src = url;
+    await image.decode();
+    if (!image.naturalWidth) throw new Error("empty image");
+    return {
+      source: image,
+      width: image.naturalWidth,
+      height: image.naturalHeight,
+      close: () => {
+        image.src = "";
+        URL.revokeObjectURL(url);
+      },
+    };
+  } catch {
+    URL.revokeObjectURL(url);
+    return null;
+  }
+}
 
-    const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-    const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
-    const width = Math.round(bitmap.width * scale);
-    const height = Math.round(bitmap.height * scale);
+function toJpeg(canvas: HTMLCanvasElement, quality: number): Promise<Blob | null> {
+  return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+}
+
+async function shrink(file: File): Promise<Prepared> {
+  const asIs: Prepared = { file, width: null, height: null, thumbUrl: null };
+  try {
+    const opened = await openImage(file);
+    if (!opened) return asIs;
+
+    const scale = Math.min(1, MAX_EDGE / Math.max(opened.width, opened.height));
+    const width = Math.round(opened.width * scale);
+    const height = Math.round(opened.height * scale);
 
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext("2d");
     if (!context) {
-      bitmap.close();
-      return { file, width: null, height: null };
+      opened.close();
+      return asIs;
     }
-    context.drawImage(bitmap, 0, 0, width, height);
-    bitmap.close();
+    context.drawImage(opened.source, 0, 0, width, height);
+    opened.close();
 
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", JPEG_QUALITY),
-    );
-    if (!blob) return { file, width: null, height: null };
+    const blob = await toJpeg(canvas, JPEG_QUALITY);
+
+    // The tile's small copy, drawn from the shrunk picture.
+    let thumbUrl: string | null = null;
+    const thumbScale = Math.min(1, THUMB_EDGE / Math.max(width, height));
+    const thumb = document.createElement("canvas");
+    thumb.width = Math.max(1, Math.round(width * thumbScale));
+    thumb.height = Math.max(1, Math.round(height * thumbScale));
+    const thumbContext = thumb.getContext("2d");
+    if (thumbContext) {
+      thumbContext.drawImage(canvas, 0, 0, thumb.width, thumb.height);
+      const thumbBlob = await toJpeg(thumb, 0.7);
+      if (thumbBlob) thumbUrl = URL.createObjectURL(thumbBlob);
+    }
+    // Hand the memory back now rather than whenever the browser gets to it.
+    canvas.width = canvas.height = 0;
+    thumb.width = thumb.height = 0;
+
+    if (!blob) return { ...asIs, thumbUrl };
 
     // Re-encoding a small screenshot can make it bigger — keep the smaller one.
-    if (blob.size >= file.size && scale === 1) return { file, width, height };
+    if (blob.size >= file.size && scale === 1) return { file, width, height, thumbUrl };
 
     const name = file.name.replace(/\.[^.]+$/, "") || "photo";
     return {
       file: new File([blob], `${name}.jpg`, { type: "image/jpeg" }),
       width,
       height,
+      thumbUrl,
     };
   } catch {
-    return { file, width: null, height: null };
+    return asIs;
   }
 }
