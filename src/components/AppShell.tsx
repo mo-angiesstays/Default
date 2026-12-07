@@ -129,7 +129,12 @@ export function AppShell({
           </Link>
           {navLinks}
         </div>
-        <SidebarFooter user={user} openShift={me?.openShift ?? null} onSignOut={signOut} />
+        <SidebarFooter
+          user={user}
+          openShift={me?.openShift ?? null}
+          onSignOut={signOut}
+          profileOpen={pathname.startsWith("/profile")}
+        />
       </aside>
 
       {/* Mobile drawer */}
@@ -151,7 +156,13 @@ export function AppShell({
               </div>
               {navLinks}
             </div>
-            <SidebarFooter user={user} openShift={me?.openShift ?? null} onSignOut={signOut} />
+            <SidebarFooter
+              user={user}
+              openShift={me?.openShift ?? null}
+              onSignOut={signOut}
+              profileOpen={pathname.startsWith("/profile")}
+              onNavigate={() => setMobileOpen(false)}
+            />
           </aside>
         </div>
       ) : null}
@@ -175,7 +186,9 @@ export function AppShell({
                 <IconClock size={12} /> On the clock
               </Link>
             ) : null}
-            <Avatar name={user.name} size={28} />
+            <Link href="/profile" aria-label="My profile" className="rounded-full">
+              <Avatar name={user.name} size={28} />
+            </Link>
           </div>
         </header>
 
@@ -192,10 +205,14 @@ function SidebarFooter({
   user,
   openShift,
   onSignOut,
+  profileOpen,
+  onNavigate,
 }: {
   user: { name: string; email: string; role: Role };
   openShift: { clockInAt: string } | null;
   onSignOut: () => void;
+  profileOpen: boolean;
+  onNavigate?: () => void;
 }) {
   return (
     <div className="border-t border-white/10 pt-3">
@@ -207,13 +224,24 @@ function SidebarFooter({
           <IconClock size={14} /> On the clock
         </Link>
       ) : null}
-      <div className="flex items-center gap-2 px-1 py-2">
+      {/* Your own name opens your profile: phone, email and password. */}
+      <Link
+        href="/profile"
+        onClick={onNavigate}
+        aria-label={`My profile: ${user.name}`}
+        aria-current={profileOpen ? "page" : undefined}
+        className={`flex items-center gap-2 rounded-xl px-1 py-2 transition-colors ${
+          profileOpen ? "bg-white/10" : "hover:bg-white/5"
+        }`}
+      >
         <Avatar name={user.name} size={32} />
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium text-ink-50">{user.name}</p>
-          <p className="truncate text-xs text-ink-400">{ROLE_LABEL[user.role]}</p>
+          <p className="truncate text-xs text-ink-400">
+            {ROLE_LABEL[user.role]} · My profile
+          </p>
         </div>
-      </div>
+      </Link>
       <button
         type="button"
         onClick={onSignOut}

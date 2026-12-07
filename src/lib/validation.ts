@@ -83,7 +83,9 @@ export const updateUserSchema = createUserSchema
   .partial()
   .omit({ password: true })
   .extend({
-    password: z.string().min(8).optional(),
+    password: z.string().min(8, "Use at least 8 characters").optional(),
+    /** Asked for when somebody changes their own sign-in email or password. */
+    currentPassword: z.string().optional(),
     active: z.boolean().optional(),
   });
 
