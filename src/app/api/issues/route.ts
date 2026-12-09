@@ -29,6 +29,7 @@ export const GET = handler(async (request: Request) => {
       property: { select: { id: true, name: true, color: true } },
       reportedBy: { select: { id: true, name: true, avatarColor: true } },
       resolvedBy: { select: { id: true, name: true } },
+      originTask: { select: { id: true, title: true, scheduledStart: true } },
       maintenanceTask: { select: { id: true, status: true, assigneeId: true } },
       _count: { select: { carries: true, comments: true } },
     },

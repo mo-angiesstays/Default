@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { forbidden, handler, notFound, ok, parseBody, requireUser } from "@/lib/api";
 import { prisma } from "@/lib/db";
+import { peopleOnTask } from "@/lib/task-people";
 import { notifyUsers } from "@/lib/notifications";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +20,8 @@ export const POST = handler(async (request: Request, context: Context) => {
     select: { id: true, title: true, assigneeId: true, createdById: true },
   });
   if (!task) throw notFound("That task no longer exists");
-  if (viewer.role !== "MANAGER" && task.assigneeId !== viewer.id) {
+  const people = await peopleOnTask(task);
+  if (viewer.role !== "MANAGER" && !people.includes(viewer.id)) {
     throw forbidden("That task isn't assigned to you");
   }
 
@@ -32,7 +34,7 @@ export const POST = handler(async (request: Request, context: Context) => {
     where: { role: "MANAGER", active: true },
     select: { id: true },
   });
-  const recipients = [...managers.map((m) => m.id), task.assigneeId].filter(
+  const recipients = [...managers.map((m) => m.id), ...people].filter(
     (userId): userId is string => Boolean(userId) && userId !== viewer.id,
   );
 

@@ -69,6 +69,7 @@ export type TaskForCalendar = {
   googleEventId: string | null;
   googleCalendarId: string | null;
   assignee: { name: string; email: string } | null;
+  helpers?: { user: { name: string; email: string } }[];
   property: {
     name: string;
     timezone: string;
@@ -101,7 +102,9 @@ export function buildCalendarEvent(
 
   const lines = [
     `${labelForType(task.type)} at ${task.property.name}`,
-    task.assignee ? `Assigned to: ${task.assignee.name}` : "Unassigned",
+    task.assignee
+      ? `Assigned to: ${[task.assignee.name, ...(task.helpers ?? []).map((h) => h.user.name)].join(" + ")}`
+      : "Unassigned",
     `Estimated: ${task.estimatedMinutes} minutes`,
     task.dueAt
       ? `Must be finished by ${formatInZone(task.dueAt, task.property.timezone)}`
@@ -148,6 +151,10 @@ export async function syncTaskToCalendar(
     where: { id: taskId },
     include: {
       assignee: { select: { name: true, email: true } },
+      helpers: {
+        orderBy: { createdAt: "asc" },
+        select: { user: { select: { name: true, email: true } } },
+      },
       property: {
         select: {
           name: true,
@@ -212,7 +219,14 @@ export async function syncTaskToCalendar(
   // none of which told anyone anything they could act on. Managers see the
   // whole schedule by looking at the calendar the events live on, which is
   // what a calendar is for; an invitation should mean "this one is yours".
-  const attendees = task.assignee?.email ? [task.assignee.email] : [];
+  // On a duo clean both people are doing the work, so both are invited.
+  const attendees = [
+    ...new Set(
+      [task.assignee?.email, ...(task.helpers ?? []).map((h) => h.user.email)].filter(
+        (email): email is string => Boolean(email),
+      ),
+    ),
+  ];
 
   const body = buildCalendarEvent(task, attendees);
 

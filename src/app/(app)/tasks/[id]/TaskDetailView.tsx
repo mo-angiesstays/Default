@@ -51,6 +51,10 @@ type CarriedIssue = {
     createdAt: string;
     photoUrls: string[];
     reportedBy: { name: string } | null;
+    originTaskId: string | null;
+    resolvedAt: string | null;
+    resolutionNotes: string | null;
+    resolvedBy: { name: string } | null;
   };
 };
 
@@ -71,6 +75,7 @@ type TaskDetail = {
   googleSyncError: string | null;
   assigneeId: string | null;
   assignee: { id: string; name: string; email: string; phone: string | null; avatarColor: string } | null;
+  helpers: { user: { id: string; name: string; avatarColor: string } }[];
   property: {
     id: string;
     name: string;
@@ -119,7 +124,12 @@ export function TaskDetailView({
 
   const task = data.task;
   const isManager = viewer.role === "MANAGER";
-  const isAssignee = task.assigneeId === viewer.id;
+  // Lead first, then anyone helping: a duo clean has two people here.
+  const people = [
+    ...(task.assignee ? [task.assignee] : []),
+    ...task.helpers.map((helper) => helper.user),
+  ];
+  const isAssignee = people.some((person) => person.id === viewer.id);
   const canWork = isManager || isAssignee;
 
   const done = task.checklistItems.filter((item) => item.completed).length;
@@ -134,6 +144,15 @@ export function TaskDetailView({
 
   const sections = [...new Set(task.checklistItems.map((item) => item.section))];
   const openIssues = task.carriedIssues.filter((carry) => carry.issue.status !== "RESOLVED");
+  // Closed issues stay on the visit as a record of what happened there, the
+  // ones reported on this very job first.
+  const closedIssues = task.carriedIssues
+    .filter((carry) => carry.issue.status === "RESOLVED")
+    .sort(
+      (a, b) =>
+        Number(b.issue.originTaskId === task.id) - Number(a.issue.originTaskId === task.id) ||
+        (b.issue.resolvedAt ?? "").localeCompare(a.issue.resolvedAt ?? ""),
+    );
 
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -209,11 +228,15 @@ export function TaskDetailView({
           </div>
           <div>
             <p className="text-xs uppercase tracking-wide text-ink-400">Assigned to</p>
-            {task.assignee ? (
-              <span className="flex items-center gap-1.5">
-                <Avatar name={task.assignee.name} color={task.assignee.avatarColor} size={20} />
-                {task.assignee.name}
-              </span>
+            {people.length ? (
+              <ul className="space-y-1">
+                {people.map((person) => (
+                  <li key={person.id} className="flex items-center gap-1.5">
+                    <Avatar name={person.name} color={person.avatarColor} size={20} />
+                    {person.name}
+                  </li>
+                ))}
+              </ul>
             ) : (
               <span className="text-ochre-600">Nobody yet</span>
             )}
@@ -344,6 +367,24 @@ export function TaskDetailView({
         </section>
       ) : null}
 
+      {closedIssues.length ? (
+        <section className="card card-pad space-y-2" aria-label="Closed issues">
+          <h2 className="section-title">Closed issues ({closedIssues.length})</h2>
+          <p className="text-xs text-ink-500">
+            Already dealt with. Kept here as a record of this visit.
+          </p>
+          <div className="space-y-2">
+            {closedIssues.map((carry) => (
+              <ClosedIssueRow
+                key={carry.id}
+                issue={carry.issue}
+                reportedHere={carry.issue.originTaskId === task.id}
+              />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       {total ? (
         <section className="card card-pad space-y-3">
           <div className="flex items-center justify-between gap-3">
@@ -394,7 +435,9 @@ export function TaskDetailView({
         <PropertyInfo property={task.property} reservation={task.reservation} />
 
         <div className="space-y-4">
-          {isManager ? <AssignPanel taskId={task.id} onAssigned={() => mutate()} /> : null}
+          {isManager ? (
+            <AssignPanel taskId={task.id} people={people} onAssigned={() => mutate()} />
+          ) : null}
           <CommentThread taskId={task.id} comments={task.comments} onPosted={() => mutate()} />
         </div>
       </div>
@@ -464,26 +507,38 @@ function ChecklistRow({
 
   const needsPhoto = item.photoRequired && !photos.length;
 
+  const photosRef = useRef(photos);
+  photosRef.current = photos;
+
+  // Each change is sent as "add this one" or "remove this one", never as the
+  // whole list. On a duo clean two people add photos to the same item from two
+  // phones, and a whole list from either would wipe out the other's.
   const setPhoto = (urls: string[]) => {
+    const before = photosRef.current;
+    const changes = [
+      ...urls.filter((url) => !before.includes(url)).map((url) => ({ addPhotoUrl: url })),
+      ...before.filter((url) => !urls.includes(url)).map((url) => ({ removePhotoUrl: url })),
+    ];
+    photosRef.current = urls;
     setPhotos(urls);
     setPhotoError(null);
-    unsaved.current += 1;
-    saves.current = saves.current
-      .then(() =>
-        api(`/api/tasks/${taskId}/checklist/${item.id}`, {
-          method: "PATCH",
-          json: { photoUrls: urls },
-        }),
-      )
-      .catch((caught: unknown) =>
-        setPhotoError(
-          caught instanceof Error ? caught.message : "Couldn't save the photo to this item",
-        ),
-      )
-      .finally(() => {
-        unsaved.current -= 1;
-        if (unsaved.current === 0) onChanged();
-      });
+
+    for (const change of changes) {
+      unsaved.current += 1;
+      saves.current = saves.current
+        .then(() =>
+          api(`/api/tasks/${taskId}/checklist/${item.id}`, { method: "PATCH", json: change }),
+        )
+        .catch((caught: unknown) =>
+          setPhotoError(
+            caught instanceof Error ? caught.message : "Couldn't save the photo to this item",
+          ),
+        )
+        .finally(() => {
+          unsaved.current -= 1;
+          if (unsaved.current === 0) onChanged();
+        });
+    }
   };
 
   return (
@@ -512,7 +567,7 @@ function ChecklistRow({
             <PhotoCapture
               value={photos}
               onChange={setPhoto}
-              max={12}
+              max={100}
               label={photos.length ? "Add photos" : "Take photos"}
               queueTarget={{ kind: "checklist-item", taskId, itemId: item.id }}
             />
@@ -531,6 +586,49 @@ function ChecklistRow({
         ) : null}
       </div>
     </li>
+  );
+}
+
+function ClosedIssueRow({
+  issue,
+  reportedHere,
+}: {
+  issue: CarriedIssue["issue"];
+  reportedHere: boolean;
+}) {
+  return (
+    <div className="rounded-lg border border-ink-200 bg-ink-50/60 p-3">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Chip className={ISSUE_STATUS_CLASS[issue.status]}>{ISSUE_STATUS_LABEL[issue.status]}</Chip>
+        <Chip className={SEVERITY_CLASS[issue.severity]}>{SEVERITY_LABEL[issue.severity]}</Chip>
+        <Chip className="bg-ink-100 text-ink-600 ring-ink-200">
+          {reportedHere ? "Reported on this job" : "Carried over from an earlier visit"}
+        </Chip>
+      </div>
+      <p className="mt-1.5 font-medium text-ink-700">{issue.title}</p>
+      {issue.description ? <p className="text-sm text-ink-500">{issue.description}</p> : null}
+      {issue.photoUrls.length ? (
+        <div className="mt-1.5">
+          <PhotoStrip urls={issue.photoUrls} size={56} />
+        </div>
+      ) : null}
+      <p className="mt-1 text-xs text-ink-400">
+        Reported by {issue.reportedBy?.name ?? "someone"} ·{" "}
+        <LocalTime value={issue.createdAt} format="relative" />
+      </p>
+      <p className="mt-1.5 rounded-md bg-moss-50 px-2.5 py-1.5 text-sm text-moss-900">
+        <span className="font-medium">
+          Closed by {issue.resolvedBy?.name ?? "someone"}
+          {issue.resolvedAt ? (
+            <>
+              {" "}
+              <LocalTime value={issue.resolvedAt} format="relative" />
+            </>
+          ) : null}
+        </span>
+        {issue.resolutionNotes ? <> — {issue.resolutionNotes}</> : null}
+      </p>
+    </div>
   );
 }
 

@@ -1,13 +1,17 @@
 import { z } from "zod";
 import { badRequest, forbidden, handler, notFound, ok, parseBody, requireUser } from "@/lib/api";
 import { prisma } from "@/lib/db";
+import { isOnTask } from "@/lib/task-people";
 
 export const dynamic = "force-dynamic";
 
 type Context = { params: Promise<{ id: string; itemId: string }> };
 
-/** More than anyone needs for one line of a checklist, and a cap on a runaway client. */
-const MAX_PHOTOS = 20;
+/**
+ * A whole room photographed from every angle by two people fits in this; past
+ * it something has gone wrong on the client.
+ */
+const MAX_PHOTOS = 100;
 
 const schema = z.object({
   completed: z.boolean().optional(),
@@ -20,6 +24,12 @@ const schema = z.object({
    * has been attached since, so it must not send a whole list.
    */
   addPhotoUrl: z.string().min(1).optional(),
+  /**
+   * Takes one photo off, leaving the rest. Two people can be adding photos to
+   * the same item on a duo clean, so the page removes by name instead of
+   * sending back the list it happens to be looking at.
+   */
+  removePhotoUrl: z.string().min(1).optional(),
   /** The old single-photo field, still sent by a page loaded before the update. */
   photoUrl: z.string().nullish(),
 });
@@ -31,11 +41,11 @@ export const PATCH = handler(async (request: Request, context: Context) => {
 
   const item = await prisma.taskChecklistItem.findFirst({
     where: { id: itemId, taskId: id },
-    include: { task: { select: { assigneeId: true, status: true } } },
+    include: { task: { select: { id: true, assigneeId: true, status: true } } },
   });
   if (!item) throw notFound("That checklist item isn't on this task");
 
-  if (viewer.role !== "MANAGER" && item.task.assigneeId !== viewer.id) {
+  if (viewer.role !== "MANAGER" && !(await isOnTask(item.task, viewer.id))) {
     throw forbidden("That task isn't assigned to you");
   }
 
@@ -57,6 +67,14 @@ export const PATCH = handler(async (request: Request, context: Context) => {
     // moment both stay rather than the second overwriting the first.
     data.photoUrls = { push: input.addPhotoUrl };
     if (!item.photoUrl) data.photoUrl = input.addPhotoUrl;
+  } else if (input.removePhotoUrl) {
+    // Done inside the database for the same reason push is: whatever else
+    // landed on the item a moment ago stays.
+    await prisma.$executeRaw`
+      UPDATE "TaskChecklistItem"
+      SET "photoUrls" = array_remove("photoUrls", ${input.removePhotoUrl}),
+          "photoUrl" = (array_remove("photoUrls", ${input.removePhotoUrl}))[1]
+      WHERE "id" = ${itemId}`;
   }
 
   if (input.completed !== undefined) {

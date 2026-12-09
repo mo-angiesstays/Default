@@ -1,5 +1,6 @@
 import { handler, notFound, ok, parsePatch, requireManager, requireUser } from "@/lib/api";
 import { prisma } from "@/lib/db";
+import { HELPERS_INCLUDE } from "@/lib/task-people";
 import { setPropertyArchived } from "@/lib/properties";
 import { updatePropertySchema } from "@/lib/validation";
 
@@ -39,7 +40,10 @@ export const GET = handler(async (_request: Request, context: Context) => {
       where: { propertyId: id, status: { notIn: ["COMPLETED", "VERIFIED", "CANCELLED"] } },
       orderBy: { scheduledStart: "asc" },
       take: 20,
-      include: { assignee: { select: { id: true, name: true, avatarColor: true } } },
+      include: {
+        assignee: { select: { id: true, name: true, avatarColor: true } },
+        helpers: HELPERS_INCLUDE,
+      },
     }),
     prisma.reservation.findMany({
       where: { propertyId: id, checkOut: { gte: new Date() }, status: { notIn: ["CANCELLED"] } },

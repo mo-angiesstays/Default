@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import Link from "next/link";
+import { useEffect, useState } from "react";
 import useSWR from "swr";
 import { api, fetcher } from "@/lib/client";
 import { SEVERITY_CLASS, SEVERITY_LABEL } from "@/lib/labels";
@@ -33,6 +34,11 @@ export default function WalkthroughPage() {
   );
 
   const [propertyId, setPropertyId] = useState("");
+  // Arriving from a property's page starts with that property chosen.
+  useEffect(() => {
+    const fromLink = new URLSearchParams(window.location.search).get("propertyId");
+    if (fromLink) setPropertyId(fromLink);
+  }, []);
   const [note, setNote] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
@@ -89,6 +95,12 @@ export default function WalkthroughPage() {
 
   return (
     <div className="space-y-5">
+      <Link
+        href={propertyId ? `/properties/${propertyId}` : "/properties"}
+        className="text-sm text-brand-600 hover:underline"
+      >
+        ← {propertyId ? "Back to the property" : "All properties"}
+      </Link>
       <div>
         <h1 className="text-xl text-ink-800">Video walkthrough</h1>
         <p className="mt-1 max-w-2xl text-sm text-ink-500">

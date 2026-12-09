@@ -41,6 +41,14 @@ export const GET = handler(async (request: Request) => {
               property: { active: true },
             },
           },
+          helperTasks: {
+            where: {
+              task: {
+                status: { notIn: ["COMPLETED", "VERIFIED", "CANCELLED"] },
+                property: { active: true },
+              },
+            },
+          },
         },
       },
     },

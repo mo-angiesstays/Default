@@ -1,6 +1,7 @@
 import { DateTime } from "luxon";
 import { handler, ok, requireUser } from "@/lib/api";
 import { prisma } from "@/lib/db";
+import { HELPERS_INCLUDE, onTask } from "@/lib/task-people";
 import { AT_LIVE_PROPERTY } from "@/lib/properties";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +16,7 @@ export const GET = handler(async () => {
 
   const isManager = viewer.role === "MANAGER";
   // Work at an archived property is parked, not due: it stays off every list here.
-  const scope = { ...AT_LIVE_PROPERTY, ...(isManager ? {} : { assigneeId: viewer.id }) };
+  const scope = { ...AT_LIVE_PROPERTY, ...(isManager ? {} : onTask(viewer.id)) };
 
   const [today, upcoming, overdue, unassigned, openIssues, openShift, recentlyCompleted] =
     await Promise.all([
@@ -29,6 +30,7 @@ export const GET = handler(async () => {
         include: {
           property: { select: { id: true, name: true, city: true, color: true } },
           assignee: { select: { id: true, name: true, avatarColor: true } },
+          helpers: HELPERS_INCLUDE,
           _count: { select: { checklistItems: true, carriedIssues: true } },
           checklistItems: { where: { completed: true }, select: { id: true } },
         },
@@ -44,6 +46,7 @@ export const GET = handler(async () => {
         include: {
           property: { select: { id: true, name: true, color: true } },
           assignee: { select: { id: true, name: true, avatarColor: true } },
+          helpers: HELPERS_INCLUDE,
         },
       }),
       // Past its deadline and still not finished.
@@ -61,6 +64,7 @@ export const GET = handler(async () => {
         include: {
           property: { select: { id: true, name: true, color: true } },
           assignee: { select: { id: true, name: true, avatarColor: true } },
+          helpers: HELPERS_INCLUDE,
         },
       }),
       isManager

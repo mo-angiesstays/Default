@@ -158,6 +158,7 @@ model User {
   taskComments        TaskComment[]
   mediaAssets         MediaAsset[]
   mcpTokens           McpToken[]
+  helperTasks         TaskHelper[]
   visionAnalyses      VisionAnalysis[]
 
   @@index([role, active])
@@ -391,12 +392,28 @@ model Task {
   timeEntries     TimeEntry[]
   comments        TaskComment[]
   chatChannel     ChatChannel?
+  /// Everyone on the job besides the lead in assigneeId — a duo clean has one.
+  helpers         TaskHelper[]
   analyses        VisionAnalysis[]
 
   @@index([propertyId, scheduledStart])
   @@index([assigneeId, status])
   @@index([status, scheduledStart])
   @@index([type, scheduledStart])
+}
+
+/// A second (or third) person on a job. The lead stays in Task.assigneeId so
+/// everything that asks "whose job is this" still has one answer; helpers get
+/// the same access to the job without changing that.
+model TaskHelper {
+  taskId    String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([taskId, userId])
+  @@index([userId])
 }
 
 model TaskChecklistItem {

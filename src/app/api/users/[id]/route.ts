@@ -1,5 +1,14 @@
-import { forbidden, handler, notFound, ok, parsePatch, requireUser } from "@/lib/api";
-import { hashPassword } from "@/lib/auth";
+import {
+  badRequest,
+  conflict,
+  forbidden,
+  handler,
+  notFound,
+  ok,
+  parsePatch,
+  requireUser,
+} from "@/lib/api";
+import { hashPassword, verifyPassword } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { updateUserSchema } from "@/lib/validation";
 
@@ -48,6 +57,31 @@ export const PATCH = handler(async (request: Request, context: Context) => {
     }
   }
 
+  const target = await prisma.user.findUnique({
+    where: { id },
+    select: { email: true, passwordHash: true },
+  });
+  if (!target) throw notFound("That person isn't in the team list");
+
+  const email = input.email?.toLowerCase().trim();
+  const emailChanging = email !== undefined && email !== target.email;
+  // Staff could never change their own email: it was quietly ignored. They can
+  // now, like their password, once they have shown they know the current one.
+  // A manager can already reset anybody's, so is not asked.
+  if (isSelf && (emailChanging || input.password)) {
+    if (input.currentPassword) {
+      if (!(await verifyPassword(input.currentPassword, target.passwordHash))) {
+        throw badRequest("The current password isn't right");
+      }
+    } else if (viewer.role !== "MANAGER") {
+      throw badRequest("Enter your current password to change your email or password");
+    }
+  }
+  if (emailChanging) {
+    const taken = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+    if (taken) throw conflict("Somebody else already signs in with that email");
+  }
+
   const data: Record<string, unknown> = {};
   for (const key of [
     "name",
@@ -64,8 +98,8 @@ export const PATCH = handler(async (request: Request, context: Context) => {
     if (input.role !== undefined) data.role = input.role;
     if (input.active !== undefined) data.active = input.active;
     if (input.hourlyRate !== undefined) data.hourlyRate = input.hourlyRate;
-    if (input.email !== undefined) data.email = input.email.toLowerCase().trim();
   }
+  if (emailChanging) data.email = email;
   if (input.password) data.passwordHash = await hashPassword(input.password);
 
   const updated = await prisma.user.update({

@@ -83,12 +83,32 @@ export const PATCH = handler(async (request: Request, context: Context) => {
 
   const updated = await prisma.issue.update({ where: { id }, data });
 
+  if (issue.status === "RESOLVED" && data.status && data.status !== "RESOLVED") {
+    // Reopened: closing took it off the visits that had not started, so put
+    // it back on everything still to be done at the property.
+    const upcoming = await prisma.task.findMany({
+      where: {
+        propertyId: issue.propertyId,
+        status: { notIn: ["COMPLETED", "VERIFIED", "CANCELLED"] },
+      },
+      select: { id: true },
+    });
+    if (upcoming.length) {
+      await prisma.taskIssueCarry.createMany({
+        data: upcoming.map((task) => ({ issueId: id, taskId: task.id })),
+        skipDuplicates: true,
+      });
+    }
+  }
+
   if (data.status === "RESOLVED") {
-    // Stop carrying it onto work that hasn't started yet.
+    // Stop carrying it onto work that hasn't started yet. The visit it was
+    // reported on keeps it, so that job still shows what happened there.
     await prisma.taskIssueCarry.deleteMany({
       where: {
         issueId: id,
         task: { status: { in: ["UNASSIGNED", "ASSIGNED", "ACCEPTED"] } },
+        ...(issue.originTaskId ? { taskId: { not: issue.originTaskId } } : {}),
       },
     });
 

@@ -10,6 +10,8 @@ import {
 } from "@/lib/api";
 import { prisma } from "@/lib/db";
 import { notifyManagers, notifyUsers } from "@/lib/notifications";
+import { addTaskChannelMembers } from "@/lib/chat";
+import { HELPERS_INCLUDE, isOnTask, peopleOnTask } from "@/lib/task-people";
 import { outstandingRequiredItems } from "@/lib/tasks";
 import { minutesBetween } from "@/lib/time";
 import { updateTaskSchema } from "@/lib/validation";
@@ -25,23 +27,25 @@ export const dynamic = "force-dynamic";
  * before somebody noticed. The clock stops at the moment the work was marked
  * complete, not when the mistake is spotted.
  *
- * Only the entry for this task and this person is touched: a clock-in against
- * some other job is still running for a reason.
+ * Everybody clocked into this job is clocked out, because on a duo clean the
+ * job is finished for both people the moment one of them marks it complete.
+ * Only entries for this task are touched: a clock-in against some other job is
+ * still running for a reason.
  */
-async function closeOpenTimeEntry(taskId: string, userId: string, clockOutAt: Date) {
-  const open = await prisma.timeEntry.findFirst({
-    where: { taskId, userId, clockOutAt: null },
-    orderBy: { clockInAt: "desc" },
+async function closeOpenTimeEntries(taskId: string, clockOutAt: Date) {
+  const open = await prisma.timeEntry.findMany({
+    where: { taskId, clockOutAt: null },
   });
-  if (!open) return;
 
-  await prisma.timeEntry.update({
-    where: { id: open.id },
-    data: {
-      clockOutAt,
-      minutes: Math.max(0, minutesBetween(open.clockInAt, clockOutAt)),
-    },
-  });
+  for (const entry of open) {
+    await prisma.timeEntry.update({
+      where: { id: entry.id },
+      data: {
+        clockOutAt,
+        minutes: Math.max(0, minutesBetween(entry.clockInAt, clockOutAt)),
+      },
+    });
+  }
 }
 
 type Context = { params: Promise<{ id: string }> };
@@ -55,6 +59,7 @@ export const GET = handler(async (_request: Request, context: Context) => {
     include: {
       property: true,
       assignee: { select: { id: true, name: true, email: true, phone: true, avatarColor: true } },
+      helpers: HELPERS_INCLUDE,
       createdBy: { select: { id: true, name: true } },
       reservation: true,
       checklistItems: {
@@ -83,11 +88,37 @@ export const GET = handler(async (_request: Request, context: Context) => {
   });
   if (!task) throw notFound("That task no longer exists");
 
-  if (viewer.role !== "MANAGER" && task.assigneeId !== viewer.id) {
+  const onIt =
+    task.assigneeId === viewer.id || task.helpers.some((h) => h.user.id === viewer.id);
+  if (viewer.role !== "MANAGER" && !onIt) {
     throw forbidden("That task isn't assigned to you");
   }
 
-  return ok({ task });
+  // An issue belongs on the visit it was reported on for good, closed or
+  // not. Older closed issues lost that link when they were closed, so they are
+  // put back here from the issue's own record of where it started.
+  const linked = new Set(task.carriedIssues.map((carry) => carry.issueId));
+  const reportedHere = await prisma.issue.findMany({
+    where: { originTaskId: id, id: { notIn: [...linked] } },
+    include: {
+      reportedBy: { select: { id: true, name: true } },
+      resolvedBy: { select: { id: true, name: true } },
+    },
+    orderBy: { createdAt: "asc" },
+  });
+  const carriedIssues = [
+    ...task.carriedIssues,
+    ...reportedHere.map((issue) => ({
+      id: `origin-${issue.id}`,
+      issueId: issue.id,
+      taskId: id,
+      acknowledged: true,
+      createdAt: issue.createdAt,
+      issue,
+    })),
+  ];
+
+  return ok({ task: { ...task, carriedIssues } });
 });
 
 /** Which status moves make sense from where. */
@@ -114,10 +145,14 @@ export const PATCH = handler(async (request: Request, context: Context) => {
   if (!task) throw notFound("That task no longer exists");
 
   const isManager = viewer.role === "MANAGER";
-  const isAssignee = task.assigneeId === viewer.id;
-  if (!isManager && !isAssignee) throw forbidden("That task isn't assigned to you");
+  if (!isManager && !(await isOnTask(task, viewer.id))) {
+    throw forbidden("That task isn't assigned to you");
+  }
 
   const data: Record<string, unknown> = {};
+  // Set when a manager changes who is on the job: lead first, then helpers.
+  let people: string[] | null = null;
+  const peopleBefore = await peopleOnTask(task);
 
   // Scheduling, reassignment and priority stay with managers.
   if (isManager) {
@@ -133,12 +168,36 @@ export const PATCH = handler(async (request: Request, context: Context) => {
       if (input[key] !== undefined) data[key] = input[key];
     }
 
-    if (input.assigneeId !== undefined) {
-      data.assigneeId = input.assigneeId || null;
-      data.autoAssigned = false;
-      data.assignmentReason = `Assigned by ${viewer.name}`;
-      if (input.assigneeId && task.status === "UNASSIGNED") data.status = "ASSIGNED";
-      if (!input.assigneeId) data.status = "UNASSIGNED";
+    if (input.assigneeIds !== undefined) {
+      people = [...new Set(input.assigneeIds)];
+    } else if (input.assigneeId !== undefined) {
+      // Choosing one person changes the lead and keeps the helpers; choosing
+      // nobody clears the job completely.
+      const lead = input.assigneeId || null;
+      people = lead ? [lead, ...peopleBefore.slice(1).filter((id) => id !== lead)] : [];
+    }
+
+    if (people) {
+      if (people.length) {
+        const known = await prisma.user.findMany({
+          where: { id: { in: people }, active: true },
+          select: { id: true },
+        });
+        if (known.length !== people.length) {
+          throw badRequest("One of those people is no longer an active member of the team");
+        }
+      }
+
+      const lead = people[0] ?? null;
+      if (lead !== task.assigneeId) {
+        data.assigneeId = lead;
+        data.autoAssigned = false;
+        data.assignmentReason = lead ? `Assigned by ${viewer.name}` : null;
+      }
+      if (lead && task.status === "UNASSIGNED") data.status = "ASSIGNED";
+      if (!lead && !["COMPLETED", "VERIFIED", "CANCELLED"].includes(task.status)) {
+        data.status = "UNASSIGNED";
+      }
     }
   }
 
@@ -171,7 +230,7 @@ export const PATCH = handler(async (request: Request, context: Context) => {
         throw badRequest(parts.join(", and "));
       }
       data.completedAt = new Date();
-      await closeOpenTimeEntry(id, viewer.id, data.completedAt as Date);
+      await closeOpenTimeEntries(id, data.completedAt as Date);
     }
 
     if (input.status === "IN_PROGRESS" && !task.startedAt) data.startedAt = new Date();
@@ -184,30 +243,57 @@ export const PATCH = handler(async (request: Request, context: Context) => {
 
   // Anything that changes the event needs a calendar re-push.
   const calendarFields = ["scheduledStart", "scheduledEnd", "assigneeId", "title", "status"];
-  if (calendarFields.some((field) => field in data)) data.googleSyncedAt = null;
+  const peopleChanged =
+    people !== null &&
+    (people.length !== peopleBefore.length ||
+      people.some((userId, index) => userId !== peopleBefore[index]));
+  if (calendarFields.some((field) => field in data) || peopleChanged) {
+    data.googleSyncedAt = null;
+  }
 
-  const updated = await prisma.task.update({
-    where: { id },
-    data,
-    include: {
-      property: { select: { name: true } },
-      assignee: { select: { id: true, name: true } },
-    },
+  const helperIds = people ? people.slice(1) : null;
+  const updated = await prisma.$transaction(async (tx) => {
+    if (helperIds) {
+      await tx.taskHelper.deleteMany({ where: { taskId: id, userId: { notIn: helperIds } } });
+      await tx.taskHelper.createMany({
+        // createdAt keeps the order the manager put people in.
+        data: helperIds.map((userId, index) => ({
+          taskId: id,
+          userId,
+          createdAt: new Date(Date.now() + index),
+        })),
+        skipDuplicates: true,
+      });
+    }
+    return tx.task.update({
+      where: { id },
+      data,
+      include: {
+        property: { select: { name: true } },
+        assignee: { select: { id: true, name: true } },
+        helpers: HELPERS_INCLUDE,
+      },
+    });
   });
 
-  if (data.assigneeId && data.assigneeId !== task.assigneeId) {
-    await notifyUsers([data.assigneeId as string], {
-      title: "A job was assigned to you",
-      body: `${updated.title} at ${updated.property.name}`,
-      link: `/tasks/${id}`,
-      kind: "task",
-    });
+  const added = (people ?? []).filter((userId) => !peopleBefore.includes(userId));
+  if (added.length) {
+    await notifyUsers(
+      added.filter((userId) => userId !== viewer.id),
+      {
+        title: "A job was assigned to you",
+        body: `${updated.title} at ${updated.property.name}`,
+        link: `/tasks/${id}`,
+        kind: "task",
+      },
+    );
+    await addTaskChannelMembers(id, added);
   }
 
   if (data.status === "COMPLETED") {
     await notifyManagers({
       title: "Job completed",
-      body: `${updated.assignee?.name ?? "Someone"} finished ${updated.title}`,
+      body: `${viewer.name} finished ${updated.title}`,
       link: `/tasks/${id}`,
       kind: "task",
     });

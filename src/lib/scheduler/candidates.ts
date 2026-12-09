@@ -96,9 +96,11 @@ export async function findCandidates(task: TaskForScheduling): Promise<Candidate
   const dayStart = DateTime.fromJSDate(start, { zone }).startOf("day").toJSDate();
   const dayEnd = DateTime.fromJSDate(start, { zone }).endOf("day").toJSDate();
 
-  const sameDayTasks = await prisma.task.findMany({
+  const userIds = users.map((u) => u.id);
+  const sameDayRows = await prisma.task.findMany({
     where: {
-      assigneeId: { in: users.map((u) => u.id) },
+      // Helping on somebody else's job fills the day just as leading one does.
+      OR: [{ assigneeId: { in: userIds } }, { helpers: { some: { userId: { in: userIds } } } }],
       status: { notIn: ["CANCELLED", "COMPLETED", "VERIFIED"] },
       scheduledStart: { gte: dayStart, lte: dayEnd },
       id: { not: task.id },
@@ -108,6 +110,7 @@ export async function findCandidates(task: TaskForScheduling): Promise<Candidate
     select: {
       id: true,
       assigneeId: true,
+      helpers: { select: { userId: true } },
       scheduledStart: true,
       scheduledEnd: true,
       estimatedMinutes: true,
@@ -116,6 +119,10 @@ export async function findCandidates(task: TaskForScheduling): Promise<Candidate
     },
     orderBy: { scheduledStart: "asc" },
   });
+  const sameDayTasks = sameDayRows.map(({ helpers, ...row }) => ({
+    ...row,
+    people: new Set([row.assigneeId, ...helpers.map((h) => h.userId)]),
+  }));
 
   const historyRows = await prisma.task.groupBy({
     by: ["assigneeId"],
@@ -174,7 +181,7 @@ export async function findCandidates(task: TaskForScheduling): Promise<Candidate
       }
     }
 
-    const mine = sameDayTasks.filter((t) => t.assigneeId === user.id);
+    const mine = sameDayTasks.filter((t) => t.people.has(user.id));
 
     const overlap = mine.find((t) => {
       if (!t.scheduledStart) return false;

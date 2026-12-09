@@ -7,7 +7,7 @@ import { fetcher } from "@/lib/client";
 import { SEVERITY_CLASS, SEVERITY_LABEL } from "@/lib/labels";
 import { Chip, EmptyState, ErrorNote, LocalTime, Spinner, StatCard } from "@/components/ui";
 import { IconClock } from "@/components/icons";
-import { TaskCard, type TaskSummary } from "@/components/TaskCard";
+import { TaskCard, taskPeopleLabel, type TaskSummary } from "@/components/TaskCard";
 
 type DashboardData = {
   today: TaskSummary[];
@@ -156,7 +156,7 @@ export function DashboardView({ role, name }: { role: Role; name: string }) {
                     </p>
                   </div>
                   {task.assignee ? (
-                    <span className="shrink-0 text-xs text-ink-500">{task.assignee.name}</span>
+                    <span className="shrink-0 text-xs text-ink-500">{taskPeopleLabel(task)}</span>
                   ) : (
                     <span className="chip shrink-0 bg-ochre-100 text-ochre-800 ring-ochre-200">
                       Unassigned

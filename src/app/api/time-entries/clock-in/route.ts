@@ -1,5 +1,6 @@
 import { conflict, handler, ok, parseBody, requireUser } from "@/lib/api";
 import { prisma } from "@/lib/db";
+import { onTask } from "@/lib/task-people";
 import { clockInSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
@@ -48,7 +49,7 @@ export const POST = handler(async (request: Request) => {
   // Clocking in on an assigned job moves it into progress.
   if (input.taskId) {
     await prisma.task.updateMany({
-      where: { id: input.taskId, assigneeId: viewer.id, status: { in: ["ASSIGNED", "ACCEPTED"] } },
+      where: { id: input.taskId, ...onTask(viewer.id), status: { in: ["ASSIGNED", "ACCEPTED"] } },
       data: { status: "IN_PROGRESS", startedAt: new Date() },
     });
   }

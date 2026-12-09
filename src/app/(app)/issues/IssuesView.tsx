@@ -25,33 +25,43 @@ type Issue = {
   status: keyof typeof ISSUE_STATUS_LABEL;
   carryCount: number;
   createdAt: string;
+  resolvedAt: string | null;
   resolutionNotes: string | null;
   photoUrls: string[];
   property: { id: string; name: string; color: string };
   reportedBy: { id: string; name: string; avatarColor: string } | null;
   resolvedBy: { name: string } | null;
+  originTask: { id: string; title: string; scheduledStart: string } | null;
   maintenanceTask: { id: string; status: string } | null;
   _count: { carries: number; comments: number };
 };
 
 export function IssuesView({ viewer }: { viewer: { id: string; role: Role } }) {
-  const [showResolved, setShowResolved] = useState(false);
+  const [tab, setTab] = useState<"open" | "closed">("open");
   const [reportOpen, setReportOpen] = useState(false);
   const [detail, setDetail] = useState<Issue | null>(null);
 
-  const { data, error, isLoading, mutate } = useSWR<{ issues: Issue[] }>(
-    `/api/issues?open=${showResolved ? "false" : "true"}`,
-    fetcher,
-    { refreshInterval: 60_000 },
-  );
+  // Both lists are kept loaded so each tab can show its count.
+  const openList = useSWR<{ issues: Issue[] }>("/api/issues", fetcher, {
+    refreshInterval: 60_000,
+  });
+  const closedList = useSWR<{ issues: Issue[] }>("/api/issues?status=RESOLVED", fetcher, {
+    refreshInterval: 60_000,
+  });
+  const { error, isLoading } = tab === "open" ? openList : closedList;
+  const mutate = () => Promise.all([openList.mutate(), closedList.mutate()]);
 
   const { data: properties } = useSWR<{ properties: { id: string; name: string }[] }>(
     "/api/properties",
     fetcher,
   );
 
-  const issues = data?.issues ?? [];
-  const open = issues.filter((issue) => issue.status !== "RESOLVED");
+  const open = openList.data?.issues ?? [];
+  // The most recently closed comes first.
+  const closed = [...(closedList.data?.issues ?? [])].sort((a, b) =>
+    (b.resolvedAt ?? "").localeCompare(a.resolvedAt ?? ""),
+  );
+  const issues = tab === "open" ? open : closed;
   const sticky = open.filter((issue) => issue.carryCount >= 2);
 
   return (
@@ -68,28 +78,30 @@ export function IssuesView({ viewer }: { viewer: { id: string; role: Role } }) {
         </button>
       </div>
 
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setShowResolved(false)}
-          className={`rounded-lg px-3 py-1.5 text-sm ${
-            !showResolved ? "bg-ink-900 text-white" : "bg-ink-100 text-ink-600"
-          }`}
-        >
-          Open ({open.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setShowResolved(true)}
-          className={`rounded-lg px-3 py-1.5 text-sm ${
-            showResolved ? "bg-ink-900 text-white" : "bg-ink-100 text-ink-600"
-          }`}
-        >
-          Everything
-        </button>
+      <div className="flex items-center gap-2" role="tablist" aria-label="Which issues to show">
+        {(
+          [
+            ["open", "Open", openList.data ? open.length : null],
+            ["closed", "Closed", closedList.data ? closed.length : null],
+          ] as const
+        ).map(([key, label, count]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => setTab(key)}
+            className={`rounded-lg px-3 py-1.5 text-sm ${
+              tab === key ? "bg-ink-900 text-white" : "bg-ink-100 text-ink-600"
+            }`}
+          >
+            {label}
+            {count === null ? "" : ` (${count})`}
+          </button>
+        ))}
       </div>
 
-      {sticky.length ? (
+      {tab === "open" && sticky.length ? (
         <div className="rounded-xl border border-ochre-300 bg-ochre-50 px-4 py-3 text-sm text-ochre-900">
           <strong>{sticky.length}</strong> issue{sticky.length === 1 ? " has" : "s have"} been
           carried onto two or more visits without being fixed.
@@ -100,10 +112,17 @@ export function IssuesView({ viewer }: { viewer: { id: string; role: Role } }) {
       {isLoading ? <Spinner /> : null}
 
       {!isLoading && !issues.length ? (
-        <EmptyState
-          title="No issues"
-          body="Nothing reported. Cleaners can raise issues from any task."
-        />
+        tab === "open" ? (
+          <EmptyState
+            title="No open issues"
+            body="Nothing waiting. Cleaners can raise issues from any task."
+          />
+        ) : (
+          <EmptyState
+            title="No closed issues yet"
+            body="An issue moves here once somebody marks it completed."
+          />
+        )
       ) : null}
 
       <div className="grid gap-2 lg:grid-cols-2">
@@ -133,7 +152,7 @@ export function IssuesView({ viewer }: { viewer: { id: string; role: Role } }) {
                       Carried {issue.carryCount}×
                     </Chip>
                   ) : null}
-                  {issue.maintenanceTask ? (
+                  {issue.maintenanceTask && issue.status !== "RESOLVED" ? (
                     <Chip className="bg-clay-50 text-clay-700 ring-clay-200">
                       Maintenance job open
                     </Chip>
@@ -162,6 +181,13 @@ export function IssuesView({ viewer }: { viewer: { id: string; role: Role } }) {
                 <p className="mt-1 text-xs text-ink-400">
                   {issue.reportedBy?.name ?? "Someone"} ·{" "}
                   <LocalTime value={issue.createdAt} format="relative" />
+                  {issue.status === "RESOLVED" && issue.resolvedAt ? (
+                    <>
+                      {" · closed by "}
+                      {issue.resolvedBy?.name ?? "someone"}{" "}
+                      <LocalTime value={issue.resolvedAt} format="relative" />
+                    </>
+                  ) : null}
                 </p>
               </div>
               {issue.reportedBy ? (
@@ -274,6 +300,16 @@ function IssueDetailModal({
           />
         ) : null}
 
+        {issue.originTask ? (
+          <Link
+            href={`/tasks/${issue.originTask.id}`}
+            className="block rounded-lg border border-ink-200 px-3 py-2 text-sm text-ink-700 hover:bg-ink-50"
+          >
+            Reported on: {issue.originTask.title} ·{" "}
+            <LocalTime value={issue.originTask.scheduledStart} format="date" /> →
+          </Link>
+        ) : null}
+
         <p className="text-xs text-ink-500">
           Carried onto {issue._count.carries} visit{issue._count.carries === 1 ? "" : "s"}.
         </p>
@@ -289,8 +325,27 @@ function IssueDetailModal({
 
         {issue.status === "RESOLVED" ? (
           <div className="rounded-lg border border-moss-200 bg-moss-50 p-3 text-sm text-moss-900">
-            <p className="font-medium">Resolved by {issue.resolvedBy?.name ?? "someone"}</p>
+            <p className="font-medium">
+              Closed by {issue.resolvedBy?.name ?? "someone"}
+              {issue.resolvedAt ? (
+                <>
+                  {" "}
+                  <LocalTime value={issue.resolvedAt} format="relative" />
+                </>
+              ) : null}
+            </p>
             {issue.resolutionNotes ? <p>{issue.resolutionNotes}</p> : null}
+            <ErrorNote error={error} />
+            {viewer.role === "MANAGER" ? (
+              <button
+                type="button"
+                className="mt-2 text-sm font-medium text-moss-800 underline"
+                disabled={busy}
+                onClick={() => update({ status: "OPEN" })}
+              >
+                Reopen this issue
+              </button>
+            ) : null}
           </div>
         ) : (
           <div className="space-y-2 border-t border-ink-100 pt-3">

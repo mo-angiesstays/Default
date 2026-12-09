@@ -11,13 +11,13 @@ import {
   getFirstCollision,
   pointerWithin,
   rectIntersection,
-  useDroppable,
   useSensor,
   useSensors,
   type CollisionDetection,
   type DragEndEvent,
   type DragOverEvent,
   type DragStartEvent,
+  type KeyboardCoordinateGetter,
   type UniqueIdentifier,
 } from "@dnd-kit/core";
 import {
@@ -36,6 +36,10 @@ import { Toggle } from "@/components/ui";
  * Grab the handle on the left of an item and drop it anywhere: higher or lower
  * in its own section, or into another one. The handle also works from the
  * keyboard (space to pick up, arrows to move, space to drop) and by touch.
+ *
+ * A whole section moves the same way, by the handle beside its name, and
+ * takes its items with it. A section can be a screen and a half tall, which
+ * is a long way to drag past, so each one also has up and down arrows.
  *
  * Sections are held as their own objects with their own ids rather than
  * derived from the items' section names. Deriving them meant two sections
@@ -132,11 +136,34 @@ export function ChecklistItemsEditor({
   const sectionsRef = useRef(sections);
   sectionsRef.current = sections;
 
+  // From the keyboard an item steps to the next item, which is what the
+  // library does on its own. A section has to step over a whole section: left
+  // to the library it moves to the nearest thing below it, which is its own
+  // first item, and goes nowhere.
+  const keyboardCoordinates: KeyboardCoordinateGetter = useCallback((event, args) => {
+    const { active, over, collisionRect, droppableRects } = args.context;
+    const list = sectionsRef.current;
+    if (!active || !list.some((section) => section.key === active.id)) {
+      return sortableKeyboardCoordinates(event, args);
+    }
+    const step = event.code === "ArrowDown" ? 1 : event.code === "ArrowUp" ? -1 : 0;
+    if (!step || !collisionRect) return undefined;
+    event.preventDefault();
+    const at = list.findIndex((section) => section.key === (over?.id ?? active.id));
+    const next = list[at + step];
+    const target = next ? droppableRects.get(next.key) : undefined;
+    if (!target) return undefined;
+    // Centre on the section being stepped to, so it is unmistakably the one
+    // this lands on however different the two are in height.
+    const shift = target.top + target.height / 2 - (collisionRect.top + collisionRect.height / 2);
+    return { x: args.currentCoordinates.x, y: args.currentCoordinates.y + shift };
+  }, []);
+
   const sensors = useSensors(
     // A few pixels of travel before a drag starts, so a tap on the handle
     // doesn't lift the item.
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+    useSensor(KeyboardSensor, { coordinateGetter: keyboardCoordinates }),
   );
 
   // Moving an item into another section shifts the layout under the pointer.
@@ -151,6 +178,26 @@ export function ChecklistItemsEditor({
 
   const collisionDetection: CollisionDetection = useCallback(
     (args) => {
+      // A section being moved only ever lands among the other sections, and
+      // the one it lands on is the one the pointer is over: sections differ
+      // too much in height for "nearest centre" to mean what was aimed at.
+      if (sectionsRef.current.some((section) => section.key === args.active.id)) {
+        const amongSections = {
+          ...args,
+          droppableContainers: args.droppableContainers.filter((container) =>
+            sectionsRef.current.some((section) => section.key === container.id),
+          ),
+        };
+        const underPointer = pointerWithin(amongSections);
+        if (underPointer.length) {
+          lastOverId.current = underPointer[0].id;
+          return [underPointer[0]];
+        }
+        // No pointer (keyboard), or the pointer is in the gap between two.
+        if (!args.pointerCoordinates) return closestCenter(amongSections).slice(0, 1);
+        return lastOverId.current != null ? [{ id: lastOverId.current }] : [];
+      }
+
       // The pointer is what the person is aiming with; fall back to overlap
       // for keyboard dragging, which has no pointer.
       const underPointer = pointerWithin(args);
@@ -184,15 +231,29 @@ export function ChecklistItemsEditor({
     list.find((section) => section.key === id) ??
     list.find((section) => section.items.some((item) => item.key === id));
 
+  const isSection = (id: UniqueIdentifier) =>
+    sectionsRef.current.some((section) => section.key === id);
+
   const onDragStart = ({ active }: DragStartEvent) => {
     setActiveKey(active.id);
     beforeDrag.current = sections;
+    lastOverId.current = null;
   };
+
+  const moveSection = (key: string, by: number) =>
+    setSections((current) => {
+      const from = current.findIndex((section) => section.key === key);
+      const to = from + by;
+      if (from < 0 || to < 0 || to >= current.length) return current;
+      return arrayMove(current, from, to);
+    });
 
   // Crossing into another section happens while the drag is still in the air,
   // so the item is seen sitting in its new place before it is dropped.
   const onDragOver = ({ active, over }: DragOverEvent) => {
-    if (!over) return;
+    // A section keeps its place until it is dropped; only items change
+    // sections in mid-air.
+    if (!over || isSection(active.id)) return;
     setSections((current) => {
       const from = sectionOf(current, active.id);
       const to = sectionOf(current, over.id);
@@ -229,6 +290,14 @@ export function ChecklistItemsEditor({
     setActiveKey(null);
     beforeDrag.current = null;
     if (!over) return;
+    if (isSection(active.id)) {
+      setSections((current) => {
+        const from = current.findIndex((section) => section.key === active.id);
+        const to = current.findIndex((section) => section.key === sectionOf(current, over.id)?.key);
+        return from < 0 || to < 0 || from === to ? current : arrayMove(current, from, to);
+      });
+      return;
+    }
     setSections((current) => {
       const section = sectionOf(current, active.id);
       if (!section || sectionOf(current, over.id)?.key !== section.key) return current;
@@ -262,6 +331,8 @@ export function ChecklistItemsEditor({
     activeKey == null
       ? null
       : sections.flatMap((section) => section.items).find((item) => item.key === activeKey) ?? null;
+  const activeSection =
+    activeKey == null ? null : sections.find((section) => section.key === activeKey) ?? null;
 
   return (
     <DndContext
@@ -272,11 +343,17 @@ export function ChecklistItemsEditor({
       onDragEnd={onDragEnd}
       onDragCancel={onDragCancel}
     >
+      <SortableContext
+        items={sections.map((section) => section.key)}
+        strategy={verticalListSortingStrategy}
+      >
       <div className="space-y-4">
-        {sections.map((section) => (
+        {sections.map((section, index) => (
           <SectionBlock
             key={section.key}
             section={section}
+            onMoveUp={index > 0 ? () => moveSection(section.key, -1) : null}
+            onMoveDown={index < sections.length - 1 ? () => moveSection(section.key, 1) : null}
             onRename={(name) => patchSection(section.key, (current) => ({ ...current, name }))}
             onAdd={() =>
               patchSection(section.key, (current) => ({
@@ -297,6 +374,7 @@ export function ChecklistItemsEditor({
           />
         ))}
       </div>
+      </SortableContext>
 
       <button
         type="button"
@@ -320,6 +398,16 @@ export function ChecklistItemsEditor({
                   <Grip />
                   <span className="truncate">{activeItem.title || "New item"}</span>
                 </div>
+              ) : activeSection ? (
+                // The section's name and size stand in for it while it moves;
+                // carrying every item along would hide the list being aimed at.
+                <div className="flex cursor-grabbing items-center gap-2 rounded-lg border border-brand-300 bg-white px-3 py-2.5 text-sm font-semibold text-ink-900 shadow-lg">
+                  <Grip />
+                  <span className="truncate">{activeSection.name || "Section"}</span>
+                  <span className="shrink-0 font-normal text-ink-500">
+                    {activeSection.items.length} item{activeSection.items.length === 1 ? "" : "s"}
+                  </span>
+                </div>
               ) : null}
             </DragOverlay>,
             document.body,
@@ -330,6 +418,8 @@ export function ChecklistItemsEditor({
 
 function SectionBlock({
   section,
+  onMoveUp,
+  onMoveDown,
   onRename,
   onAdd,
   onRemoveSection,
@@ -337,24 +427,74 @@ function SectionBlock({
   onRemoveItem,
 }: {
   section: EditorSection;
+  /** Null when the section is already first (or last) and has nowhere to go. */
+  onMoveUp: (() => void) | null;
+  onMoveDown: (() => void) | null;
   onRename: (name: string) => void;
   onAdd: () => void;
   onRemoveSection: () => void;
   onPatchItem: (itemKey: string, patch: Partial<EditorItem>) => void;
   onRemoveItem: (itemKey: string) => void;
 }) {
-  // The section itself is a drop target, so an item can be dropped into one
-  // that has been emptied.
-  const { setNodeRef, isOver } = useDroppable({ id: section.key });
+  // Sortable among the other sections, and by the same token a drop target,
+  // so an item can be dropped into a section that has been emptied.
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    setActivatorNodeRef,
+    transform,
+    transition,
+    isDragging,
+    isOver,
+  } = useSortable({ id: section.key });
+  const name = section.name || "this section";
 
   return (
-    <div ref={setNodeRef} className="space-y-2">
-      <input
-        className="input font-semibold"
-        aria-label="Section name"
-        value={section.name}
-        onChange={(event) => onRename(event.target.value)}
-      />
+    <div
+      ref={setNodeRef}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      className={`space-y-2 rounded-lg ${isDragging ? "opacity-40" : ""}`}
+    >
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          ref={setActivatorNodeRef}
+          {...attributes}
+          {...listeners}
+          aria-label={`Drag to move the whole section: ${name}`}
+          title="Drag to move the whole section"
+          className="flex h-9 w-6 shrink-0 cursor-grab touch-none items-center justify-center rounded text-ink-400 hover:bg-ink-100 hover:text-ink-700 active:cursor-grabbing"
+        >
+          <Grip />
+        </button>
+        <input
+          className="input min-w-0 flex-1 font-semibold"
+          aria-label="Section name"
+          value={section.name}
+          onChange={(event) => onRename(event.target.value)}
+        />
+        <button
+          type="button"
+          className="btn-ghost px-2 py-1 disabled:opacity-30"
+          aria-label={`Move section up: ${name}`}
+          title="Move section up"
+          disabled={!onMoveUp}
+          onClick={() => onMoveUp?.()}
+        >
+          ↑
+        </button>
+        <button
+          type="button"
+          className="btn-ghost px-2 py-1 disabled:opacity-30"
+          aria-label={`Move section down: ${name}`}
+          title="Move section down"
+          disabled={!onMoveDown}
+          onClick={() => onMoveDown?.()}
+        >
+          ↓
+        </button>
+      </div>
 
       <SortableContext
         items={section.items.map((item) => item.key)}

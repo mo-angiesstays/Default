@@ -83,7 +83,9 @@ export const updateUserSchema = createUserSchema
   .partial()
   .omit({ password: true })
   .extend({
-    password: z.string().min(8).optional(),
+    password: z.string().min(8, "Use at least 8 characters").optional(),
+    /** Asked for when somebody changes their own sign-in email or password. */
+    currentPassword: z.string().optional(),
     active: z.boolean().optional(),
   });
 
@@ -140,6 +142,8 @@ export const updateTaskSchema = z.object({
   status: taskStatusEnum.optional(),
   priority: priorityEnum.optional(),
   assigneeId: z.string().nullish(),
+  /** Everyone on the job, lead first. Replaces whoever was on it. */
+  assigneeIds: z.array(z.string().min(1)).max(6).optional(),
   scheduledStart: optionalDateish,
   scheduledEnd: optionalDateish,
   dueAt: optionalDateish,

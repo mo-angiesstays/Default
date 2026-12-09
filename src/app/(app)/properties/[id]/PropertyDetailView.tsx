@@ -14,6 +14,7 @@ import {
   TASK_TYPE_LABEL,
 } from "@/lib/labels";
 import { Avatar, Chip, ErrorNote, Field, LocalTime, Spinner, Toggle } from "@/components/ui";
+import { taskPeople, taskPeopleLabel } from "@/components/TaskCard";
 import { NewTaskButton } from "@/components/NewTaskDialog";
 
 type Detail = {
@@ -64,6 +65,7 @@ type Detail = {
     status: keyof typeof TASK_STATUS_LABEL;
     scheduledStart: string | null;
     assignee: { id: string; name: string; avatarColor: string } | null;
+    helpers?: { user: { id: string; name: string; avatarColor: string } }[];
   }[];
   nextReservations: {
     id: string;
@@ -147,6 +149,11 @@ export function PropertyDetailView({ propertyId }: { propertyId: string }) {
           {property.active ? (
             <NewTaskButton defaultPropertyId={property.id} onCreated={() => mutate()} />
           ) : null}
+          {property.active ? (
+            <Link href={`/walkthrough?propertyId=${property.id}`} className="btn-secondary">
+              Video walkthrough
+            </Link>
+          ) : null}
           <button type="button" className="btn-secondary" onClick={() => setEditing((v) => !v)}>
             {editing ? "Close" : "Edit settings"}
           </button>
@@ -202,11 +209,16 @@ export function PropertyDetailView({ propertyId }: { propertyId: string }) {
                       </p>
                     </div>
                     {task.assignee ? (
-                      <Avatar
-                        name={task.assignee.name}
-                        color={task.assignee.avatarColor}
-                        size={24}
-                      />
+                      <span
+                        className="flex shrink-0 -space-x-1.5"
+                        title={taskPeopleLabel(task) ?? undefined}
+                      >
+                        {taskPeople(task).map((person) => (
+                          <span key={person.id} className="rounded-full ring-2 ring-white">
+                            <Avatar name={person.name} color={person.avatarColor} size={24} />
+                          </span>
+                        ))}
+                      </span>
                     ) : null}
                   </Link>
                 </li>
