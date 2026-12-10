@@ -16,6 +16,7 @@ import {
 import { Avatar, Chip, ErrorNote, Field, LocalTime, Spinner, Toggle } from "@/components/ui";
 import { taskPeople, taskPeopleLabel } from "@/components/TaskCard";
 import { NewTaskButton } from "@/components/NewTaskDialog";
+import { InventorySection } from "@/components/Inventory";
 
 type Detail = {
   property: {
@@ -300,6 +301,8 @@ export function PropertyDetailView({ propertyId }: { propertyId: string }) {
           onSaved={() => mutate()}
         />
       </div>
+
+      <InventorySection propertyId={property.id} />
 
       <section className="card card-pad space-y-2">
         <div className="flex items-center justify-between">

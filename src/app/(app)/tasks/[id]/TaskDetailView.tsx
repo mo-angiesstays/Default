@@ -22,6 +22,7 @@ import { ReportIssueButton } from "@/components/ReportIssueDialog";
 import { IconCamera } from "@/components/icons";
 import { PhotoCapture, PhotoStrip } from "@/components/PhotoCapture";
 import { AssignPanel } from "@/components/AssignPanel";
+import { InventoryCheckCard } from "@/components/Inventory";
 
 type ChecklistItem = {
   id: string;
@@ -383,6 +384,11 @@ export function TaskDetailView({
             ))}
           </div>
         </section>
+      ) : null}
+
+      {/* Asked on cleaning visits; a plumber fixing a tap isn't sent to count towels. */}
+      {task.status !== "CANCELLED" && task.type !== "MAINTENANCE" && task.type !== "CUSTOM" ? (
+        <InventoryCheckCard propertyId={task.property.id} taskId={task.id} canWork={canWork} />
       ) : null}
 
       {total ? (

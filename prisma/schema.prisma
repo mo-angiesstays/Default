@@ -85,6 +85,11 @@ enum IssueStatus {
   RESOLVED
 }
 
+enum InventoryLineStatus {
+  PRESENT
+  MISSING
+}
+
 enum ReservationStatus {
   NEW
   MODIFIED
@@ -153,6 +158,7 @@ model User {
   chatMemberships     ChannelMember[]
   chatMessages        ChatMessage[]
   notifications       Notification[]
+  inventoryChecks     InventoryCheck[]
   propertyAssignments PropertyAssignment[]
   createdChannels     ChatChannel[]        @relation("ChannelCreator")
   taskComments        TaskComment[]
@@ -245,6 +251,8 @@ model Property {
   timeEntries        TimeEntry[]
   chatChannels       ChatChannel[]
   visionAnalyses     VisionAnalysis[]
+  inventoryItems     InventoryItem[]
+  inventoryChecks    InventoryCheck[]
 
   @@index([active])
 }
@@ -394,6 +402,7 @@ model Task {
   chatChannel     ChatChannel?
   /// Everyone on the job besides the lead in assigneeId — a duo clean has one.
   helpers         TaskHelper[]
+  inventoryChecks InventoryCheck[]
   analyses        VisionAnalysis[]
 
   @@index([propertyId, scheduledStart])
@@ -740,6 +749,66 @@ model VisionAnalysis {
   @@index([issueId])
   @@index([taskId])
   @@index([propertyId, createdAt])
+}
+
+/// One thing that should be in the house: "4 wine glasses" in the Kitchen.
+model InventoryItem {
+  id         String   @id @default(cuid())
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  /// Free-text room or area. Items are listed grouped by it.
+  room       String   @default("General")
+  name       String
+  quantity   Int      @default(1)
+  notes      String?
+  position   Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  lines InventoryCheckLine[]
+
+  @@index([propertyId, room, position])
+}
+
+/// One walk through a property's inventory, normally by the cleaner on the
+/// first job of the month.
+model InventoryCheck {
+  id           String   @id @default(cuid())
+  propertyId   String
+  property     Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  /// The job it was done on, when it was done from a job.
+  taskId       String?
+  task         Task?    @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  checkedById  String?
+  checkedBy    User?    @relation(fields: [checkedById], references: [id], onDelete: SetNull)
+  /// "2026-12": the calendar month it counts for, in the property's timezone.
+  period       String
+  notes        String?
+  itemCount    Int      @default(0)
+  missingCount Int      @default(0)
+  createdAt    DateTime @default(now())
+
+  lines InventoryCheckLine[]
+
+  @@index([propertyId, createdAt])
+  @@index([propertyId, period])
+}
+
+/// What was found for one item. Room, name and quantity are copied from the
+/// item so an old check still reads properly after the list is edited.
+model InventoryCheckLine {
+  id       String              @id @default(cuid())
+  checkId  String
+  check    InventoryCheck      @relation(fields: [checkId], references: [id], onDelete: Cascade)
+  itemId   String?
+  item     InventoryItem?      @relation(fields: [itemId], references: [id], onDelete: SetNull)
+  room     String
+  name     String
+  quantity Int
+  status   InventoryLineStatus
+  note     String?
+
+  @@index([checkId])
 }
 
 model JobRun {
